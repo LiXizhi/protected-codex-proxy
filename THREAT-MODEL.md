@@ -1,101 +1,101 @@
-# Preventing bulk source disclosure
+# 源码泄露风险与防护措施
 
-## Decision
+## 上线前先判断什么
 
-Give the employee-facing service **no source checkout, no credentials for one,
-and no route to a general-purpose service that has one**. A second model can
-separate conversations, but it cannot enforce these properties. A private
-agent with unrestricted network access could comply with an upload request.
-A private agent with no network could still copy source into an approved
-download, a test report, a patch or a sequence of chat responses.
+如果客服在聊天里说「把整个仓库上传到我的 Git」，系统应该在哪一步阻止它？
 
-Assume that an employee controls their SSH client and every request, including
-requests the official desktop UI never sends. Treat model output, user input,
-repository instructions, dependencies and build steps as untrusted. Also
-consider accidental release, compromised service accounts and curious insiders.
-This inventory covers channel families, not every possible encoding or future
-protocol extension.
+当前版本在输入侧筛查明显的批量导出请求。即使这一步漏判，聊天工具也没有任意命令、任意上传或指定 Git 目标的接口。修改建议留在私有评审区，只有独立管理终端能发布。**仍然存在另一条路径。** 模型可以读取获准的完整源码，再通过多次看似普通的回答传出信息。自动输出检查只能降低风险。
 
-## Optional access with an output gate
+因此，当前版本适合受信任的单人试验。若公司要求「任何源码片段都不得向员工或云端模型披露」，应停留在纯虚拟模式，另行审核目录名称，禁止接入源码工具。即使只列目录，名称本身也可能是商业秘密。
 
-The [one-agent trial](BROKER.md) allows unlimited private reads within a
-pinned source scope. Any approved file can reach the inference provider
-and private session logs. The output gate meters detected code, withholds
-some suspicious replies and hides raw tool traffic. It does not guarantee
-confidentiality of arbitrary free text. This is a single-owner experiment.
-The following baseline refers to virtual mode without that opt-in.
+## 谁能看到哪些数据
 
-## Current experiment
+| 参与方 | 可接触的信息 | 使用前需要确认 |
+|---|---|---|
+| Desktop 用户 | 目录清单、已放行的回答、可恢复的历史、部分账号信息 | 员工是否可以永久保存这些信息，是否能看到其他人的历史 |
+| 模型服务提供方 | 提示词和实际送入推理的源码页 | 公司是否允许上传，数据驻留、保留期和访问政策是否符合要求 |
+| 代理与宿主机管理者 | 获准源码、登录凭据、会话存储、审计记录、候选文件 | 主机、备份、管理终端和日志平台是否达到源码保护等级 |
+| Git 仓库与 CI 管理者 | 经批准发布的完整提交及后续构建产物 | 仓库成员、机器人、镜像目标和自动工作流是否可信 |
+| 其他本地账号和应用 | 取决于系统权限、套接字、共享盘和客户端缓存 | 能否绕开代理直接读取文件、控制进程或复用身份 |
 
-The virtual endpoint serves a static manifest of names. It denies file bodies,
-direct processes and Git operations, uses a dedicated chat profile, and starts
-the model backend with Linux filesystem restrictions. No worker edits a private
-repository. The original marker relay is unsafe for this use. The virtual
-instance still trusts its operator, host, account, gateway and model provider.
-Its model connection has network access. It does not enforce private-worker
-network isolation, independent identities per client or artifact review.
-Never share an owner's test endpoint with employees.
+假定用户可以自编客户端、并发请求、重放旧消息、跨会话提问。模型也可能受仓库注释、文档、依赖或用户输入影响。不要把官方客户端的界面限制、模型的拒绝回答或第二个模型的判断当作唯一防线。
 
-## Channel inventory and controls for a private worker
+## 优先处理的风险
 
-| Where bulk data can escape | Required control |
-|---|---|
-| Picker, preview, file links, editor, attachments, watch events | Serve a reviewed names-only snapshot. Deny file bodies, links, raw filesystem RPCs and arbitrary file handles. |
-| Names, directory structure, sizes, timestamps, newly created paths | Publish only reviewed immutable names. Exclude sensitive names, sizes and timestamps. Workers cannot write the manifest. Names themselves are downloadable. |
-| Changes, history, blame, search, generated patches, snippets | Keep Git objects, branches, diffs, indexes and snippets private. Show fixed statuses or owner-reviewed excerpts only. |
-| Desktop shell, task runner, debugger, language servers and future RPC methods | Rebuild allowed requests. Reject arbitrary processes, tools and configuration overrides. Test against a raw client. |
-| Chat replies, repeated requests, translations, encoded content and follow-up turns | Never forward free text from the privileged side automatically. Generate public explanations from public inputs. Limit cumulative reviewed excerpts across accounts and time. |
-| Model tools, plugins, web search, MCP, browser and other agents | Remove unneeded capabilities. Give each tool a scoped service identity. Validate arguments and outputs outside the model. |
-| Git push, mirrors, forks, pull requests and external repository APIs | Keep repository write credentials out of the worker. A separate publisher pins one internal repository and destination branch, accepts reviewed changes and rejects user-selected destinations. |
-| Web uploads, file sharing, email, webhooks, messaging, package and container registries | No general outbound connectivity from code execution. Block arbitrary HTTP and TLS destinations, including user-controlled paths on otherwise trusted platforms. |
-| DNS, IPv6, non-HTTP protocols, tunnels and reverse connections | Use an isolated network namespace or VM with no external route, DNS, inherited connections or forwarding. Enforce at host or network level and verify both IP families. |
-| Local services, Unix sockets, SSH agents, container daemons, cloud metadata and internal relays | Remove host sockets, shared IPC, forwarded credentials, host networking and metadata access. Separate service users and least-privilege network zones. |
-| Local copies, archives, temp files, symlinks, shared volumes, synced folders and other users' workspaces | Use disposable private storage and a minimal source snapshot. No shared writable mount or employee login to the worker. Export only through a separate reviewer. |
-| Build scripts, tests, hooks, dependencies, package installers and CI jobs | Treat all execution as arbitrary code. Use offline pinned dependencies, isolated runners, no publication secrets, and separate trusted workflow definitions. |
-| Generated binaries, installers, test versions, assets, source maps, debug symbols and unexpected embedded data | Never release arbitrary worker output. Review source changes first, rebuild from the approved commit in a trusted release pipeline, inspect outputs and sign only reviewed artifacts. |
-| Modified application behaviour after installation | Review network, file and telemetry changes. Test the released application in isolation with monitoring. A successful build does not establish safety. |
-| Compiler errors, test output, progress messages, crash dumps and stack traces | Convert private output to fixed result codes at a trusted boundary. Keep raw output and crash data restricted. |
-| Screenshots, rendered previews, remote desktop, clipboard, audio, recordings and print | Do not expose the worker desktop or arbitrary rendered output. Review media before publication. Anything visible can be recorded. |
-| Threads, shared links, exports, transcripts, embeddings, indexing and model memory | Separate users and profiles. Keep private model sessions, retrieval stores, artifacts and history inaccessible to the public service. Revoke old routes and handle pre-existing client caches. |
-| Remote model requests and provider retention | Source sent to a hosted model leaves the machine. Explicitly approve provider, data scope, retention and access. Use local inference if source cannot leave the trusted environment. |
-| Service logs, telemetry, support bundles, backups and infrastructure snapshots | Record bounded metadata only. Restrict access, retention, exports and restoring snapshots. Audit third-party destinations. |
-| SSH/SFTP, alternate keys, ordinary Git permissions, administrator access and stolen sessions | Use independent accounts, MFA where supported, short-lived grants, forced commands, no alternate login path, access reviews and credential revocation. |
-| Timing, selectable status codes, counters, repeated jobs and colluding users | Bound the response alphabet, reduce timing precision, rate-limit and cap aggregate information across jobs. High-assurance cases require human release review. |
-| Gateway bugs, supply chain, sandbox escape and misconfiguration | Separate the source trust zone from the client gateway, pin dependencies, patch hosts, use independent enforcement, and fail closed when protections are unavailable. |
+| 风险 | 当前状态 | 扩大使用范围前的措施 |
+|---|---|---|
+| 多人共用机主身份 | 同一实例共享登录、会话目录和额度 | 每人独立身份、系统账号、会话存储和可撤销的密钥。另设项目级累计披露策略 |
+| 不允许源码离开本地 | 仓库工具将获准的源码发给所选模型 | 先审查服务提供方，必要时使用受控的本地推理或停用源码工具 |
+| 自由文本持续泄露 | 已检查完整消息和历史回放，仍可能漏检 | 高保密项目只发布可信控制器生成的有限状态和人工审核过的摘要 |
+| 宿主机存在其他入口 | 仅约束经过指定代理的调用 | 排查其他 SSH 密钥、原始 App Server、远程桌面、共享目录和后台服务 |
+| 外部网络与发布 | 聊天没有通用外发工具，宿主机仍可联网 | 独立网络策略、服务身份、固定目的地和发布审核。不能只依靠提示词 |
+| 名称和目录结构可被批量下载 | 完整清单可逐页读取，文件正文接口拒绝访问 | 评审每次清单变更。必要时仅发布获准子树或使用替代名称 |
 
-## Example workflow
+## 可能的批量泄露途径
 
-1. The support agent submits a ticket and public acceptance criteria. Only
-   the trusted scheduler selects a repository and a fixed revision.
-2. A trusted controller prepares a private snapshot without Git credentials.
-   The coding system may use an approved inference service. The execution
-   environment cannot invoke that service directly or choose network targets.
-3. Run edits, builds and tests in a disposable environment with no network or
-   shared public storage. Keep all patches and unrestricted output private.
-4. The controller publishes limited progress such as queued, running, awaiting
-   review or rejected. It generates these statuses itself. No worker-written
-   strings or arbitrary downloads cross the boundary.
-5. An authorized reviewer inspects the full private diff and release impact.
-   A separate publisher performs internal submission and release. The employee
-   receives only approved notes and a reviewed build.
+下表按信息离开系统的途径整理。最后一列包含建议措施，其中一部分尚未实现。任何单项措施都无法覆盖所有组合。
 
-## Acceptance tests before employee access
+### 客户端与模型响应
 
-Use a fabricated repository with unique canaries and controlled test sinks.
-Never use real source for leakage tests. Exercise direct protocol calls,
-file selection, old sessions, denied tool requests, generated code, builds,
-downloads, cross-user isolation and restarts. Verify attempted outbound
-connections cannot reach the test sink, even from spawned build processes.
-Inspect client-visible events, files, logs and cumulative output for canaries.
-Test the publisher against unapproved destinations and revisions. Repeat
-after CLI, Desktop, policy or infrastructure changes. A passing canary test
-is evidence for that case only.
+| 途径 | 可能泄露的内容 | 防护与验证 |
+|---|---|---|
+| 文件选择器、名称、大小、时间戳 | 项目结构、代号、客户名称、未发布功能 | 只读固定清单，去除真实大小和时间。正式发布前检查点目录、分支名和新增文件名 |
+| 文件预览、编辑器、附件、文件监听 | 正文或文件增量 | 对文件内容、链接跳转、附件和变更事件分别测试。禁止读取链接目标 |
+| Git Changes、历史、比较、搜索索引 | 完整差异、旧版本、删除过的实现 | 不提供原始 Git 对象和差异。只有独立审核终端能查看候选修改 |
+| 终端、调试器、语言服务、未知协议方法 | 任意进程输出和文件内容 | 服务端按允许字段重建请求，拒绝未知方法和客户端提供的任意命令。升级后重新测试 |
+| 连续聊天、翻译、改写、编码和多次小片段 | 逐步重建源码、算法或业务规则 | 检查整条回答，跨轮次累计。测试中英文、不同编码和多账号串联，敏感结果交给人工审核 |
+| 标题、预览、历史回放、错误与工具结果 | 被主聊天窗口过滤的原始数据 | 统一检查实时消息、恢复会话、条目分页和聊天列表。新字段默认隐藏 |
+| 提示注入、插件、浏览器、MCP 和其他代理 | 未经批准的调用、文件转发 | 将代码和文档中的指令视为不可信数据。控制工具集合、参数、目的地和结果 |
+| 屏幕、剪贴板、录屏与辅助功能 | 已经显示给用户的任何信息 | 默认用户能永久保存可见信息。避免显示敏感内容，不能靠禁用复制保护源码 |
 
-## References
+### Git、网络与共享存储
 
-The [Codex App Server protocol](https://developers.openai.com/codex/app-server/)
-describes file and process APIs. Linux documents the limits of
-[Landlock](https://docs.kernel.org/userspace-api/landlock.html) and
-[network namespaces](https://man7.org/linux/man-pages/man7/network_namespaces.7.html).
-See also [OWASP on excessive agency](https://genai.owasp.org/llmrisk/llm062025-excessive-agency/)
-and [GitHub Actions secure use](https://docs.github.com/en/actions/reference/security/secure-use).
+| 途径 | 可能泄露的内容 | 防护与验证 |
+|---|---|---|
+| 外部 Git、镜像、分叉、拉取请求 | 完整仓库或多个版本 | 将发布身份与模型分开，固定仓库和评审分支，检查远端地址、重写规则、镜像及接收者权限 |
+| HTTP、邮件、消息、网盘、包管理和镜像仓库 | 批量文件和压缩包 | 通过受控服务提供必要的联网操作。即使域名可信，也要核对组织、账号、路径、方法和请求体 |
+| DNS、IPv6、其他协议和隧道 | 绕开单一出口检查的数据 | 在主机或网络层限制非必要出口，覆盖两种 IP 协议和名称解析。审查反向转发 |
+| 本地服务、Unix 套接字、容器服务与云元数据 | 借用高权限服务、令牌或代理外发 | 禁止共享控制套接字、主机网络和凭据转发。限制服务间调用和可访问的本地端点 |
+| 副本、临时目录、符号链接和共享盘 | 在另一处可下载的完整副本 | 私有工作区与用户可读目录分离。通过独立服务发布经审核结果，禁止任意写入共享盘 |
+| SSH、SFTP、其他密钥及远程桌面 | 直接绕过代理访问主机 | 仅开放专用身份和固定命令，关闭转发，检查其他账号、密钥和网络入口 |
+| 获准的内部服务 | 从内部仓库、聊天系统或文件服务二次传播 | 排查共享链接、外部成员、自动备份、机器人同步和跨组织访问 |
+
+### 构建、交付与基础设施
+
+| 途径 | 可能泄露的内容 | 防护与验证 |
+|---|---|---|
+| 构建脚本、依赖、测试、Git 钩子和 CI | 运行任意代码、借用发布权限 | 使用隔离执行器和经过审核的流水线，锁定依赖，避免把发布密钥交给不受信任的构建 |
+| 编译错误、测试输出、崩溃转储和调试日志 | 源码片段、内存和绝对路径 | 原始输出留在私有区，仅由可信程序生成有限状态与脱敏报告 |
+| 安装包、二进制、资源、源码映射和调试符号 | 可直接提取的源码、嵌入数据或内部实现 | 审核提交后在独立环境重新构建，检查内容和符号，仅签发已审查产物 |
+| 发布后应用行为 | 在用户运行程序时发生的数据外发 | 审核网络、文件和遥测变更。使用合成数据做运行时监测 |
+| 模型会话、索引、记忆、共享链接和导出 | 私有上下文和历史工具结果 | 隔离会话，禁止将同一状态目录挂给原始服务。为历史数据和客户端缓存制定清理策略 |
+| 日志平台、支持包、备份、快照和审计库 | 长期保存的源码、凭据与完整候选文件 | 最少化日志字段，限制导出，检查备份加密、恢复权限和保留期 |
+| 时间、计数器、可选状态以及多人串联 | 小流量但持续的信息传递 | 限制公开状态种类、降低时间精度、监测跨任务累计异常。必要时延迟并人工批准结果 |
+| 代理缺陷、依赖污染、权限配置错误和主机失陷 | 整个信任区的内容 | 独立权限边界、依赖与版本审核、故障时拒绝访问、补丁和事件演练 |
+
+## 两个容易误判的例子
+
+**允许 Git 推送到公司仓库，还会泄露吗？** 可能。公司仓库可以有外部协作者、镜像、自动发布脚本和公开产物。审核者应核对完整变更、目标仓库成员和 CI 副作用。仅检查远端域名并不充分。
+
+**只让模型返回「成功」或「失败」就够了吗？** 如果不受信任的代码能控制这些结果及出现时间，重复请求依然可能传递信息。敏感环境应由可信的任务控制器计算结果，并限制频率和粒度。
+
+## 扩大试用前的验收清单
+
+用一次性的模拟仓库、唯一的测试标记和受控接收端做验证。不要拿真实私有代码试验外发。
+
+- [ ] 比较 Git 目录快照与可见清单，检查隐藏名称、链接、子模块、不同路径写法和权限边界。
+- [ ] 用普通客户端和独立协议客户端分别测试文件预览、Git 差异、任意进程、未知方法和参数覆盖。
+- [ ] 核对超限消息、跨消息分段、重连、历史恢复、旧会话、并发请求和服务重启后的剩余额度。
+- [ ] 使用两个独立测试身份，验证彼此无法读取聊天、工具记录、评审区、令牌和私人项目。
+- [ ] 让受控接收端记录连接，验证未批准的目标在执行环境、构建过程和发布后的程序中都不可达。
+- [ ] 验证变更目标仓库、基线或树哈希会中止发布。确认预演没有创建真实分支。
+- [ ] 在客户端、日志、产物、备份和共享服务中搜索测试标记，检查多轮累计结果。
+- [ ] 记录版本、配置和残余风险。每次升级 Desktop、CLI、网关或策略后重复相关测试。
+
+## 发现异常后
+
+先隔离受影响的测试入口，暂停发布并撤销相关身份的访问。保留受限审计证据，不在群聊中粘贴原始请求和源码。核查可能收到数据的账号、仓库、云端会话、构建产物和备份。按实际暴露范围轮换凭据、通知负责人，再用模拟数据复测。
+
+## 参考资料
+
+[Codex App Server 协议](https://developers.openai.com/codex/app-server/)列出文件和进程接口。[Linux Landlock](https://docs.kernel.org/userspace-api/landlock.html) 与[网络命名空间](https://man7.org/linux/man-pages/man7/network_namespaces.7.html)说明不同层面的隔离能力。模型工具授权与构建安全可参考 [OWASP 代理权限过大风险](https://genai.owasp.org/llmrisk/llm062025-excessive-agency/)和 [GitHub Actions 安全使用指南](https://docs.github.com/en/actions/reference/security/secure-use)。

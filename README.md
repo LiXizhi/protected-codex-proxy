@@ -1,38 +1,53 @@
 # protected-codex-proxy
 
-**[One-agent repository trial](BROKER.md)** adds private paginated reads,
-output checks,
-private edit proposals and a separate owner-reviewed Git publishing command.
-Read the disclosure limits before enabling it.
+在原生 Codex Desktop 里浏览项目目录、讨论问题、提出代码修改，同时把私有仓库留在服务器上。适合用一个受信任的测试账号验证客服、产品和研发之间的协作流程。
 
-**[Try the virtual workspace](VIRTUAL.md)** for native text chat, a names-only
-file picker and separate chat history on Linux. This mode rejects direct
-shell, Git and host file requests. Use it only with a trusted test owner.
+**工作区仍然是虚拟的。** 目录来自指定 Git 提交的名称清单。用户可以知道某个文件在哪里，但不能通过文件预览、终端或 Changes 面板下载正文。启用仓库工具后，同一个 Codex 可以在服务端分批读取获准的源码，给出解释并提交修改建议，仓库负责人另行审核。
 
-See the [bulk disclosure threat model](THREAT-MODEL.md) for the controls required before private development.
+> [!WARNING]
+> 当前版本仅供单一可信用户试验。云端模型会收到它读取的源码，输出过滤也可能漏掉变形或分段的信息。不要把机主账号或 SSH 私钥分发给员工。涉及未公开项目时，先读[泄露风险与防护措施](THREAT-MODEL.md)。
 
-## Original marker relay
+## 选用哪种模式
 
-An experimental SSH adapter and bidirectional JSON-RPC relay for Codex Desktop.
-It replaces the synthetic literal `DEMO_PRIVATE` with `[FILTERED]` as messages
-pass between a client and an official Codex App Server.
+| 模式 | Desktop 能做什么 | 模型能读取什么 | 适用场景 |
+|---|---|---|---|
+| [虚拟工作区](VIRTUAL.md) | 查看名称、文字聊天、恢复会话 | 用户提供的文字，无仓库读取工具 | 先验证连接、路径与权限 |
+| [虚拟工作区加仓库工具](BROKER.md) | 在上述能力之外，还能要求模型分析、提出修改 | 固定版本中获准目录和类型的源码，可连续翻页 | 真实项目的小范围试验 |
+| 旧版标记替换实验 | 透传大部分 App Server 请求 | 可触及运行账号原有权限 | 仅限一次性环境和模拟数据，不能用于私有仓库 |
 
-> **Use an isolated, disposable machine with synthetic data only.** Anyone who
-> can reach the relay can request file access and command execution with the
-> backend account's privileges. This demo cannot protect a private repository.
+## 使用示例
+
+在 **Settings → Connections → SSH** 中选择专用测试主机。添加项目时输入 `/workspace`，进入项目目录并**新建聊天**。启用仓库工具后，可以试试以下问题。
+
+> 用 repo_list 查看项目根目录，帮我找出测试目录。先不要读取文件正文。
+
+> 分析这个模块的调用关系，按需要继续翻页。用中文解释可能的原因和验证步骤，不要贴出实现。
+
+> 提出一个最小修改，将建议留给仓库负责人审核。回复评审编号、预期效果和未验证的风险。
+
+文件夹选择器可能只列出文件夹，客户端也可能隐藏点目录。要核对完整名称，可让模型调用 `repo_list` 并根据 `next_offset` 翻页。选择子目录不会扩大模型的访问权限。已经打开的旧客户端标签页仍可能保留早先缓存的内容。
+
+## 一次请求如何处理
 
 ```text
-Codex Desktop → SSH forced command → codex app-server proxy
-                                          ↕ front.sock
-                                     Python relay
-                                          ↕ back.sock
-                                    Codex App Server
+Codex Desktop ── SSH 专用密钥 ── adapter.py ── virtual.py
+                                             ├── 目录请求 → 名称清单
+                                             └── 文字请求 → Codex App Server
+                                                              │
+                                           服务端工具 ←───────┘
+                                             ├── 读取固定 Git 版本
+                                             └── 暂存修改建议 → 负责人审核
+Desktop ←── 已审查的消息与历史 ←── disclosure.py
 ```
 
-## Try it locally
+- **目录权限与源码权限分开配置。** 可展示指定版本的全部有效路径名，包括点目录。Git 内部数据、未跟踪文件、其他项目以及子模块内部文件不会被自动导出。
+- **分析额度与返回额度分开计算。** 仓库工具每页最多读取 32 KiB，代理不限制总读取量和调用次数。模型上下文、登录账号的用量限制仍有效。
+- **返回前检查整条消息。** 被判为含代码的消息，每轮合计最多 512 个 UTF-8 字节，当前服务状态累计最多 8,192 字节。普通说明不占代码额度，仍消耗模型用量。工具模式按完整消息显示，避免先泄露一部分再撤回。
+- **发布单独授权。** 模型不能指定外部 Git 地址，也不能自行推送。负责人在独立终端查看差异、核对树哈希并决定是否发布到评审分支。当前没有自动构建、共享磁盘或合并流程。
 
-Use Linux or macOS, Python 3.9+ and the [Codex CLI](https://developers.openai.com/codex/cli/).
-The protocol experiment used CLI 0.177.4. Desktop startup commands vary by version.
+## 快速验证
+
+在仓库根目录运行。完整虚拟工作区依赖 Linux x86-64 和 Landlock ABI 5 或更高版本。macOS 可运行本地单元测试和协议冒烟测试。
 
 ```sh
 python3 -m venv .venv
@@ -41,92 +56,16 @@ python3 -m venv .venv
 .venv/bin/python smoke.py
 ```
 
-The tests cover text and Base64 deltas at every split point, interleaved
-streams, nested values and SSH dispatch. The smoke test starts the installed
-CLI and relay with a temporary home, sends an actual WebSocket initialize
-request and shuts down both children. Expect `App Server initialize OK`.
-No login or model turn is needed.
+冒烟测试使用临时目录和已安装的 [Codex CLI](https://developers.openai.com/codex/cli/)，只验证原始中继与 App Server 的握手，不发起模型对话。看到 `App Server initialize OK` 后，按[虚拟工作区部署指南](VIRTUAL.md)验证文件读取拒绝和真实聊天。
 
-## Which account is used?
+## 账号与兼容性
 
-The backend defaults to the account shown by `codex login status` in the
-shell that launches it. It inherits an existing `CODEX_HOME` or lets Codex
-use its normal default. No credential copying or forwarding is required.
-On a Mac running the backend locally, this is the Mac CLI account. With
-[Desktop over SSH](https://learn.chatgpt.com/docs/remote-connections),
-the backend runs on the SSH host. Signing in on your laptop alone does
-not authenticate that host.
+通过 SSH 连接时，模型使用远端服务所用的 Codex 登录。笔记本上的登录不会自动转移到远端。请在远端用 `codex login status` 核对身份。虚拟模式使用独立会话目录，但当前实例内的连接共享账号、历史和额度。详见 [Codex 远程连接](https://learn.chatgpt.com/docs/remote-connections)。
 
-**Only connect your own trusted client.** The normal Codex home may also
-expose history, configuration, tools and account usage. Never share an
-owner's backend with employees. Use a dedicated OS account per user.
-For a separate Codex home run `python3 backend.py --isolated` instead.
-This changes the home directory only and provides no OS isolation.
+本项目用 Codex CLI 0.177.4 验证过握手。Desktop 的启动命令和[实验性 App Server 协议](https://developers.openai.com/codex/app-server/)可能变化。升级后应重测拒绝路径、历史回放和重连。
 
-## Optional Desktop experiment
+## 旧版实验与许可证
 
-Use a fresh unprivileged Linux VM with no sensitive mounts, unrelated credentials,
-other workloads or network access to private services. Use a dedicated SSH
-key and account. Place the CLI in ~/.local/bin, /usr/local/bin or /usr/bin.
-Run these commands from the checkout in two terminals on that VM.
+`backend.py` 和 `proxy.py` 用于演示把 `DEMO_PRIVATE` 替换为 `[FILTERED]`。前者默认使用当前登录，`--isolated` 只切换 Codex 主目录。它们未提供虚拟工作区的请求白名单或仓库权限控制。请勿把旧版套接字与受保护的服务共用。
 
-**Terminal 1** starts the backend in an empty workspace.
-
-```sh
-codex login status
-python3 backend.py
-```
-
-**Terminal 2** starts the relay.
-
-```sh
-.venv/bin/python proxy.py
-```
-
-On the VM, restrict the dedicated test public key in the test account's
-`~/.ssh/authorized_keys` with the following prefix. Replace the absolute path
-and append the public key on the same line. Keep your administrative access separate.
-
-```text
-restrict,command="/usr/bin/python3 /opt/protected-codex-proxy/adapter.py" ssh-ed25519 REPLACE_WITH_TEST_PUBLIC_KEY
-```
-
-On the client, add an alias to ~/.ssh/config using your VM's host and account.
-
-```sshconfig
-Host codex-proxy-demo
-    HostName demo.example.invalid
-    User demo
-    IdentityFile ~/.ssh/codex-demo
-    IdentitiesOnly yes
-    ForwardAgent no
-```
-
-Verify the VM's host key through a trusted channel. Test the version route with
-`ssh codex-proxy-demo 'command -v codex && codex --version'`. Add the alias in
-Desktop under Settings → Connections → SSH. The adapter recognizes the
-version probe, bootstrap check and proxy request. It dispatches fixed actions
-without evaluating the supplied shell script. The relay and backend must
-already be running. Keep port forwarding disabled even if Desktop reports
-an optional MCP forwarding failure.
-
-The original prototype reached Desktop initialization, auth status and
-thread listing before reporting login required. This portable version has
-a local CLI smoke test. Signed-in Desktop rendering, subscription attribution
-and compatibility with other Desktop builds remain unverified.
-
-## Limits and trust model
-
-- Both directions use the same transformation. It affects JSON string values,
-  including potentially identifiers. It cannot change text already shown locally.
-- Four delta methods get per-stream buffering. An incomplete marker prefix at
-  stream end can be dropped. Other methods only match within each string.
-  Encodings, other output channels, history and arbitrary code are outside scope.
-- The relay has no authorization policy or sandbox. SSH restrictions alone do
-  not contain App Server RPCs. The server, model provider and local session
-  storage may receive or retain unfiltered content.
-- Keep sockets private. Stop both foreground processes and dispose of the VM
-  when finished. Never contribute credentials, production transcripts or private code.
-
-See the [App Server protocol](https://developers.openai.com/codex/app-server/).
-Independent project. MIT licensed. Codex is a separate dependency.
+独立开源项目，采用 [MIT 许可证](LICENSE)。Codex 是单独安装的依赖。

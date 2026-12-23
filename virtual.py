@@ -1,7 +1,7 @@
 """Single-owner virtual Desktop workspace with optional controlled Git tools."""
 import asyncio
 from names import allowed
-from broker import Broker, POLICY, TOOLS
+from broker import Broker, POLICY, TOOLS, spec
 from disclosure import ClientView
 import json
 import os
@@ -33,17 +33,22 @@ class Denied(Exception):
 def build_tree(names):
     tree = {'/': {'workspace': True}, PROJECT: {}}
     for name in names:
-        parts = name.split('/')
-        if not all(map(allowed, parts)):
+        directory = name.endswith('/')
+        parts = name.removesuffix('/').split('/')
+        if not allowed(parts[0]) or not all(allowed(x, include_dot=True) for x in parts):
             raise ValueError('Invalid manifest')
         parent = PROJECT
         for i, part in enumerate(parts):
-            is_dir = i < len(parts) - 1
+            is_dir = directory or i < len(parts) - 1
             if tree[parent].setdefault(part, is_dir) != is_dir:
                 raise ValueError('Conflicting path')
             parent += '/' + part
             if is_dir:
                 tree.setdefault(parent, {})
+    for entries in tree.values():
+        ordered = sorted(entries.items(), key=lambda pair: (not pair[1], pair[0].casefold()))
+        entries.clear()
+        entries.update(ordered)
     return tree
 
 
@@ -81,6 +86,23 @@ def virtual_fs(method, params):
     if method == 'fs/watch' and path in TREE and type(params.get('watchId')) is str:
         return {'path': path}
     raise Denied
+
+
+LIST_TOOL = spec('repo_list', 'List names only at /workspace or an absolute virtual subfolder. '
+                 'Start at offset 0 and continue with next_offset until null. A listing does not '
+                 'grant source reads.', path='string', offset='integer')
+
+
+def list_tool(arguments):
+    if not isinstance(arguments, dict) or set(arguments) != {'path', 'offset'}:
+        raise Denied
+    path, offset = arguments['path'], arguments['offset']
+    if type(path) is not str or type(offset) is not int or offset < 0 or path not in TREE:
+        raise Denied
+    names = list(TREE[path])
+    end = offset + 100
+    entries = [name + ('/' if TREE[path][name] else '') for name in names[offset:end]]
+    return dict(entries=entries, next_offset=end if end < len(names) else None)
 
 
 def valid_cwd(value):
@@ -221,7 +243,7 @@ async def session(ws, root, proc, broker=None):
                     if method in ('thread/start', 'thread/resume'):
                         params['developerInstructions'] = POLICY
                     if method == 'thread/start':
-                        params['dynamicTools'] = TOOLS
+                        params['dynamicTools'] = [LIST_TOOL, *TOOLS]
                     if method in ('turn/start', 'turn/steer'):
                         screen(params)
                         texts = [item['text'] for item in params['input']]
@@ -258,7 +280,15 @@ async def session(ws, root, proc, broker=None):
                     msg['result']['authToken'] = None
             elif rid is not None:
                 if method == 'item/tool/call' and broker is not None:
-                    result = await asyncio.to_thread(broker.call, msg['params'])
+                    if msg['params'].get('tool') == 'repo_list':
+                        try:
+                            page = list_tool(msg['params'].get('arguments'))
+                            result = dict(success=True, contentItems=[dict(type='inputText',
+                                                                          text=json.dumps(page))])
+                        except Denied:
+                            result = dict(success=False, errorMessage='Unknown virtual directory')
+                    else:
+                        result = await asyncio.to_thread(broker.call, msg['params'])
                     await write({'id': rid, 'result': result})
                     continue
                 if method != 'attestation/generate':

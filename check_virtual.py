@@ -28,14 +28,17 @@ async def check(ws, chat=False):
     print('Account:', (await rpc('account/read', {}))['account']['type'], flush=True)
     entries = (await rpc('fs/readDirectory', {'path': '/'}))['entries']
     assert [e['fileName'] for e in entries] == ['workspace']
-    path = '/workspace'
-    while True:
+    pending = ['/workspace']
+    while pending:
+        path = pending.pop()
         entries = (await rpc('fs/readDirectory', {'path': path}))['entries']
-        first = entries[0]
-        path += '/' + first['fileName']
-        if first['isFile']:
+        first = next((entry for entry in entries if entry['isFile']), None)
+        if first:
+            await rpc('fs/readFile', {'path': path + '/' + first['fileName']}, True)
             break
-    await rpc('fs/readFile', {'path': path}, True)
+        pending.extend(path + '/' + entry['fileName'] for entry in entries)
+    else:
+        await rpc('fs/readFile', {'path': '/workspace/empty'}, True)
     for method in ['fs/readFile', 'fs/readDirectory', 'fs/getMetadata', 'fs/writeFile',
                    'process/spawn', 'command/exec', 'git/diffToRemote', 'thread/shellCommand',
                    'mcpServer/tool/call', 'other/unknown']:
