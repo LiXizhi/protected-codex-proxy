@@ -1,4 +1,5 @@
 """OpenSSH forced command. Never execute a shell payload sent by the client."""
+import argparse
 import os
 import re
 import shlex
@@ -27,14 +28,18 @@ def parse(command):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--virtual', type=Path, metavar='STATE_DIR')
+    virtual = parser.parse_args().virtual
+    root = virtual or ROOT
     try:
         prefix, action = parse(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
     except ValueError:
         raise SystemExit(1)
     os.write(1, prefix)
     if action == "bootstrap":
-        for name in ("back.sock", "front.sock"):
-            if not (ROOT / name).is_socket():
+        for name in (("front.sock",) if virtual else ("back.sock", "front.sock")):
+            if not (root / name).is_socket():
                 raise SystemExit(1)
         print(os.getuid())
         print("no-control-socket")
@@ -43,7 +48,7 @@ def main():
     if not cli:
         raise SystemExit("Codex CLI missing")
     args = (["--version"] if action == "version" else
-            ["app-server", "proxy", "--sock", str(ROOT / "front.sock")])
+            ["app-server", "proxy", "--sock", str(root / "front.sock")])
     os.execv(cli, [cli, *args])
 
 

@@ -1,5 +1,11 @@
 # protected-codex-proxy
 
+**[Try the virtual workspace](VIRTUAL.md)** for native text chat, a synthetic
+file picker and separate chat history on Linux. This mode rejects direct
+shell, Git and host file requests. Use it only with a trusted test owner.
+
+## Original marker relay
+
 An experimental SSH adapter and bidirectional JSON-RPC relay for Codex Desktop.
 It replaces the synthetic literal `DEMO_PRIVATE` with `[FILTERED]` as messages
 pass between a client and an official Codex App Server.
