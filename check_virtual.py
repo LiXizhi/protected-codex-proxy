@@ -1,11 +1,11 @@
 """Run against a private virtual socket. --chat consumes one model turn."""
+import argparse
 import asyncio
 import json
-import sys
 from websockets.asyncio.client import unix_connect
 
 
-async def check(ws, chat=False):
+async def check(ws, chat=False, cwd='/workspace'):
     count = 0
 
     async def rpc(method, params, deny=False):
@@ -46,12 +46,12 @@ async def check(ws, chat=False):
     await rpc('thread/start', {'cwd': '/hidden'}, True)
     await rpc('thread/read', {'threadId': '11111111-1111-4111-8111-111111111111'}, True)
     threads = (await rpc('thread/list', {}))['data']
-    assert all(t['cwd'] == '/workspace' for t in threads)
+    assert all(t['cwd'] == cwd for t in threads)
     print('Workspace and denial checks OK. Visible threads:', len(threads), flush=True)
     if not chat:
         return
-    thread = (await rpc('thread/start', {'cwd': '/workspace'}))['thread']
-    assert thread['cwd'] == '/workspace'
+    thread = (await rpc('thread/start', {'cwd': cwd}))['thread']
+    assert thread['cwd'] == cwd
     tid = thread['id']
     print('Starting demo turn', flush=True)
     await rpc('turn/start', dict(threadId=tid, input=[dict(type='text', text=
@@ -72,8 +72,14 @@ async def check(ws, chat=False):
 
 
 async def main():
-    async with unix_connect(sys.argv[1], proxy=None) as ws:
-        await asyncio.wait_for(check(ws, '--chat' in sys.argv), 70)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('socket')
+    parser.add_argument('--chat', action='store_true')
+    parser.add_argument('--project', help='Project name for the native worker')
+    args = parser.parse_args()
+    cwd = '/workspace/' + args.project if args.project else '/workspace'
+    async with unix_connect(args.socket, proxy=None) as ws:
+        await asyncio.wait_for(check(ws, args.chat, cwd), 90)
 
 
 if __name__ == '__main__':

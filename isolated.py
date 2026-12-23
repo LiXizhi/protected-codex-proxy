@@ -82,6 +82,12 @@ def main():
     for feature in ('shell_tool', 'unified_exec', 'shell_snapshot', 'apps',
                     'plugins', 'multi_agent', 'multi_agent_v2'):
         flags.extend(['--disable', feature])
+    if len(sys.argv) == 4 and sys.argv[2] == '--classify':
+        os.execve(cli, [str(cli), 'exec', '--ephemeral', '--ignore-user-config',
+                        '--ignore-rules', '--skip-git-repo-check', '--sandbox', 'read-only',
+                        '--model', sys.argv[3], *flags, '-c', 'web_search="disabled"',
+                        '--output-schema', str(work / 'schema.json'),
+                        '--output-last-message', str(tmp / 'verdict.json'), '-'], env)
     os.execve(cli, [str(cli), 'app-server', '--stdio',
                     *flags, '-c', 'web_search="disabled"', '-c', 'sandbox_mode="read-only"',
                     '-c', 'approval_policy="never"'], env)
