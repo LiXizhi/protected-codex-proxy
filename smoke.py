@@ -3,7 +3,6 @@ import asyncio
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,12 +34,10 @@ async def check(root, processes):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir="/tmp") as home:
         root = Path(home) / ".protected-codex-proxy"
-        (root / "home").mkdir(parents=True)
-        root.chmod(0o700)
-        env = {"HOME": home, "CODEX_HOME": str(root / "home"), "PATH": os.environ["PATH"]}
+        env = {"HOME": home, "PATH": os.environ["PATH"]}
         children = []
         try:
-            for cmd in ([shutil.which("codex"), "app-server", "--listen", "unix://" + str(root / "back.sock")],
+            for cmd in ([sys.executable, str(Path(__file__).resolve().with_name("backend.py"))],
                         [sys.executable, str(Path(__file__).resolve().with_name("proxy.py"))]):
                 children.append(subprocess.Popen(cmd, env=env, cwd=home))
             asyncio.run(asyncio.wait_for(check(root, children), 25))

@@ -42,7 +42,6 @@ def main():
     cli = shutil.which("codex", path=f"{Path.home()}/.local/bin:/usr/local/bin:/usr/bin")
     if not cli:
         raise SystemExit("Codex CLI missing")
-    os.environ["CODEX_HOME"] = str(ROOT / "home")
     args = (["--version"] if action == "version" else
             ["app-server", "proxy", "--sock", str(ROOT / "front.sock")])
     os.execv(cli, [cli, *args])

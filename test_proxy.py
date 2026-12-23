@@ -3,6 +3,7 @@ import shlex
 import unittest
 
 from adapter import parse
+from backend import ROOT, environment
 from proxy import Filter, MARKER, MASK
 
 
@@ -18,6 +19,13 @@ def delta(f, text, stream="stdout", binary=False):
 
 
 class Tests(unittest.TestCase):
+    def test_local_account_default(self):
+        self.assertNotIn("CODEX_HOME", environment({}))
+        custom = {"CODEX_HOME": "/custom"}
+        self.assertEqual(environment(custom), custom)
+        self.assertEqual(environment(custom, True)["CODEX_HOME"], str(ROOT / "home"))
+        self.assertEqual(custom["CODEX_HOME"], "/custom")
+
     def test_all_splits(self):
         for binary in (False, True):
             for i in range(len(MARKER) + 1):

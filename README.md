@@ -34,9 +34,25 @@ CLI and relay with a temporary home, sends an actual WebSocket initialize
 request and shuts down both children. Expect `App Server initialize OK`.
 No login or model turn is needed.
 
+## Which account is used?
+
+The backend defaults to the account shown by `codex login status` in the
+shell that launches it. It inherits an existing `CODEX_HOME` or lets Codex
+use its normal default. No credential copying or forwarding is required.
+On a Mac running the backend locally, this is the Mac CLI account. With
+[Desktop over SSH](https://learn.chatgpt.com/docs/remote-connections),
+the backend runs on the SSH host. Signing in on your laptop alone does
+not authenticate that host.
+
+**Only connect your own trusted client.** The normal Codex home may also
+expose history, configuration, tools and account usage. Never share an
+owner's backend with employees. Use a dedicated OS account per user.
+For a separate Codex home run `python3 backend.py --isolated` instead.
+This changes the home directory only and provides no OS isolation.
+
 ## Optional Desktop experiment
 
-Use a fresh unprivileged Linux VM with no sensitive mounts, credentials,
+Use a fresh unprivileged Linux VM with no sensitive mounts, unrelated credentials,
 other workloads or network access to private services. Use a dedicated SSH
 key and account. Place the CLI in ~/.local/bin, /usr/local/bin or /usr/bin.
 Run these commands from the checkout in two terminals on that VM.
@@ -44,11 +60,8 @@ Run these commands from the checkout in two terminals on that VM.
 **Terminal 1** starts the backend in an empty workspace.
 
 ```sh
-umask 077
-state="$HOME/.protected-codex-proxy"
-mkdir -p "$state/home" "$state/demo"
-cd "$state/demo"
-CODEX_HOME="$state/home" codex app-server --listen "unix://$state/back.sock"
+codex login status
+python3 backend.py
 ```
 
 **Terminal 2** starts the relay.
