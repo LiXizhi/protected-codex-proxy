@@ -8,3 +8,8 @@ __pycache__/
 auth.json
 .DS_Store
 names.json
+
+audit.db*
+objects.git/
+policy.json
+ssh_config

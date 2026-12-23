@@ -8,6 +8,8 @@ no source body or filename manifest in its instructions. Previously cached
 files and project names may remain on a client. Nested folders use one shared
 virtual chat workspace. See the [threat model](THREAT-MODEL.md).
 
+See [bounded repository access](BROKER.md) for a separate opt-in mode.
+
 ## Optional names-only snapshot
 
 On a trusted machine, run `python3 names.py /path/to/approved/repo > names.json`.

@@ -16,6 +16,15 @@ consider accidental release, compromised service accounts and curious insiders.
 This inventory covers channel families, not every possible encoding or future
 protocol extension.
 
+## Optional bounded access
+
+The [one-agent trial](BROKER.md) intentionally relaxes the no-source rule.
+It assumes every byte granted to the model may become visible to the user.
+Its persistent budget limits exposure through one configured broker. Its
+private proposals and owner-only publishing command do not provide build
+isolation or employee-ready access. The following baseline refers to virtual
+mode without that opt-in.
+
 ## Current experiment
 
 The virtual endpoint serves a static manifest of names. It denies file bodies,

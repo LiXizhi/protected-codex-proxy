@@ -1,6 +1,7 @@
 """Single-owner, source-free Desktop workspace. No client paths touch disk."""
 import asyncio
 from names import allowed
+from broker import Broker, POLICY, TOOLS
 import json
 import os
 from pathlib import Path
@@ -156,7 +157,32 @@ def error(rid):
     return {'id': rid, 'error': {'code': -32003, 'message': 'Unavailable in virtual workspace'}}
 
 
-async def session(ws, root, proc):
+HIDDEN = ('dynamicToolCall', 'mcpToolCall', 'commandExecution', 'fileChange')
+
+
+def without_tools(value):
+    if isinstance(value, list):
+        return [without_tools(item) for item in value
+                if not (isinstance(item, dict) and item.get('type') in HIDDEN)
+                and not (isinstance(item, dict) and isinstance(item.get('item'), dict)
+                         and item['item'].get('type') in HIDDEN)]
+    if isinstance(value, dict):
+        if value.get('type') in HIDDEN:
+            return None
+        return {k: without_tools(v) for k, v in value.items()}
+    return value
+
+
+def screen(params):
+    text = ' '.join(item['text'] for item in params.get('input', []))
+    if re.search(r'(?i)\bgit\s+(push|remote|clone|bundle)\b|'
+                 r'\b(upload|mirror|copy|export|dump|send|print|zip)\b.{0,65}'
+                 r'\b(repository|repo|codebase|source|all files|whole file|all code)\b|'
+                 r'(上传|复制|打包|导出|发给|转存).{0,30}(源码|源代码|仓库|全部代码)', text):
+        raise Denied
+
+
+async def session(ws, root, proc, broker=None):
     pending = {}
     attestations = set()
     initialized = False
@@ -205,6 +231,13 @@ async def session(ws, root, proc):
                 if len(pending) >= 256:
                     raise Denied
                 params = request(method, p, str(root / 'workspace'))
+                if broker is not None:
+                    if method in ('thread/start', 'thread/resume'):
+                        params['developerInstructions'] = POLICY
+                    if method == 'thread/start':
+                        params['dynamicTools'] = TOOLS
+                    if method in ('turn/start', 'turn/steer'):
+                        screen(params)
             except Denied:
                 await send(error(rid))
                 continue
@@ -233,6 +266,10 @@ async def session(ws, root, proc):
                 if name == 'getAuthStatus':
                     msg['result']['authToken'] = None
             elif rid is not None:
+                if method == 'item/tool/call' and broker is not None:
+                    result = await asyncio.to_thread(broker.call, msg['params'])
+                    await write({'id': rid, 'result': result})
+                    continue
                 if method != 'attestation/generate':
                     await write(error(rid))
                     continue
@@ -242,6 +279,8 @@ async def session(ws, root, proc):
             elif method in ('item/started', 'item/completed'):
                 if msg['params']['item'].get('type') not in ITEMS:
                     continue
+            if broker is not None and method != 'attestation/generate':
+                msg = without_tools(msg)
             await send(project(msg, root))
 
     tasks = [asyncio.create_task(f()) for f in (receive, transmit)]
@@ -255,12 +294,12 @@ async def session(ws, root, proc):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def serve(ws, root):
+async def serve(ws, root, broker=None):
     proc = await asyncio.create_subprocess_exec(
         sys.executable, str(Path(__file__).with_name('isolated.py')), str(root),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=16 << 20)
     try:
-        await session(ws, root, proc)
+        await session(ws, root, proc, broker)
     finally:
         if proc.returncode is None:
             proc.terminate()
@@ -270,14 +309,20 @@ async def serve(ws, root):
 async def main():
     global TREE
     os.umask(0o077)
-    root = Path(sys.argv[1]).resolve()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('root', type=Path)
+    parser.add_argument('--broker', type=Path)
+    opts = parser.parse_args()
+    root = opts.root.resolve()
+    broker = Broker(opts.broker.resolve()) if opts.broker else None
     root.mkdir(mode=0o700, exist_ok=True)
     if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise SystemExit('Use a private, owned state directory')
     manifest = root / 'names.json'
     if manifest.is_file():
         TREE = build_tree(json.loads(manifest.read_text()))
-    async with unix_serve(lambda ws: serve(ws, root), str(root / 'front.sock'),
+    async with unix_serve(lambda ws: serve(ws, root, broker), str(root / 'front.sock'),
                           max_size=4 << 20, compression=None) as server:
         await server.serve_forever()
 

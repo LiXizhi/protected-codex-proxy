@@ -1,5 +1,9 @@
 # protected-codex-proxy
 
+**[One-agent repository trial](BROKER.md)** adds bounded source excerpts,
+private edit proposals and a separate owner-reviewed Git publishing command.
+Read the disclosure limits before enabling it.
+
 **[Try the virtual workspace](VIRTUAL.md)** for native text chat, a names-only
 file picker and separate chat history on Linux. This mode rejects direct
 shell, Git and host file requests. Use it only with a trusted test owner.

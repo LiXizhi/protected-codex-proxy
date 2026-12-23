@@ -73,6 +73,9 @@ def main():
                  '/etc/ssl/certs/ca-certificates.crt', '/etc/localtime', '/etc/os-release'):
         if Path(path).exists():
             paths.append((path, READ))
+    helper = cli.with_name('codex-code-mode-host')
+    if helper.is_file():
+        paths.append((helper, READ | EXEC))
     os.chdir(work)
     restrict(paths)
     flags = []
