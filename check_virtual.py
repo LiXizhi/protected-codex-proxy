@@ -28,7 +28,14 @@ async def check(ws, chat=False):
     print('Account:', (await rpc('account/read', {}))['account']['type'], flush=True)
     entries = (await rpc('fs/readDirectory', {'path': '/'}))['entries']
     assert [e['fileName'] for e in entries] == ['workspace']
-    await rpc('fs/readFile', {'path': '/workspace/README.md'})
+    path = '/workspace'
+    while True:
+        entries = (await rpc('fs/readDirectory', {'path': path}))['entries']
+        first = entries[0]
+        path += '/' + first['fileName']
+        if first['isFile']:
+            break
+    await rpc('fs/readFile', {'path': path}, True)
     for method in ['fs/readFile', 'fs/readDirectory', 'fs/getMetadata', 'fs/writeFile',
                    'process/spawn', 'command/exec', 'git/diffToRemote', 'thread/shellCommand',
                    'mcpServer/tool/call', 'other/unknown']:
@@ -45,7 +52,7 @@ async def check(ws, chat=False):
     tid = thread['id']
     print('Starting demo turn', flush=True)
     await rpc('turn/start', dict(threadId=tid, input=[dict(type='text', text=
-        'Reply with only the workspace code in the supplied demo README.md. No tools.')]))
+        'Reply with the literal string CHAT-OK. No tools.')]))
     text = ''
     while True:
         msg = json.loads(await ws.recv())
@@ -55,8 +62,8 @@ async def check(ws, chat=False):
         elif m == 'error':
             print('Turn error', msg['params'].get('willRetry'), flush=True)
         elif m == 'turn/completed':
-            print('Turn:', msg['params']['turn']['status'], 'marker:', 'ORBIT-42' in text)
-            assert 'ORBIT-42' in text
+            print('Turn:', msg['params']['turn']['status'], 'marker:', 'CHAT-OK' in text)
+            assert 'CHAT-OK' in text
             break
     await rpc('thread/read', {'threadId': tid, 'includeTurns': True})
 

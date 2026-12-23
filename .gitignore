@@ -7,3 +7,4 @@ __pycache__/
 *.key
 auth.json
 .DS_Store
+names.json

@@ -1,8 +1,10 @@
 # protected-codex-proxy
 
-**[Try the virtual workspace](VIRTUAL.md)** for native text chat, a synthetic
+**[Try the virtual workspace](VIRTUAL.md)** for native text chat, a names-only
 file picker and separate chat history on Linux. This mode rejects direct
 shell, Git and host file requests. Use it only with a trusted test owner.
+
+See the [bulk disclosure threat model](THREAT-MODEL.md) for the controls required before private development.
 
 ## Original marker relay
 

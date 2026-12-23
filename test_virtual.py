@@ -1,4 +1,3 @@
-import base64
 from pathlib import Path
 import platform
 import subprocess
@@ -6,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from virtual import Denied, project, request, virtual_fs
+from virtual import Denied, build_tree, project, request, virtual_fs
 
 WORK = '/example/empty'
 TID = '11111111-1111-4111-8111-111111111111'
@@ -16,13 +15,23 @@ class WorkspaceTests(unittest.TestCase):
     def test_listing(self):
         root = virtual_fs('fs/readDirectory', {'path': '/'})
         self.assertEqual(['workspace'], [f['fileName'] for f in root['entries']])
-        read = virtual_fs('fs/readFile', {'path': '/workspace/README.md'})
-        self.assertIn(b'ORBIT-42', base64.b64decode(read['dataBase64']))
+        for path in ('', '/virtual', '/virtual/profile', str(Path.home())):
+            self.assertEqual(root, virtual_fs('fs/readDirectory', {'path': path}))
+        path = '/workspace/demo/README.md'
+        self.assertTrue(virtual_fs('fs/getMetadata', {'path': path})['isFile'])
+        for op in ('fs/readFile', 'fs/copy', 'fs/writeFile', 'fs/remove'):
+            with self.assertRaises(Denied):
+                virtual_fs(op, {'path': path})
+
+    def test_invalid_manifest(self):
+        for name in ('/private', 'test/.git/config', '../private', 'x//y', 'a/..'):
+            with self.assertRaises(ValueError):
+                build_tree([name])
 
     def test_private_paths(self):
         for path in ['/private', '/workspace/../private', '/workspace/.git',
                      '/workspace/.env', '/workspace/%2e%2e/file', '//workspace',
-                     '/workspace/README.md\0', '~', '/virtual/profile/auth.json']:
+                     '/workspace/README.md\0', '~/private', '/virtual/profile/auth.json']:
             for m in ['fs/readFile', 'fs/getMetadata', 'fs/readDirectory', 'fs/watch']:
                 with self.assertRaises(Denied):
                     virtual_fs(m, {'path': path, 'watchId': 'x'})

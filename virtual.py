@@ -1,6 +1,6 @@
 """Single-owner, source-free Desktop workspace. No client paths touch disk."""
 import asyncio
-import base64
+from names import allowed
 import json
 import os
 from pathlib import Path
@@ -10,17 +10,9 @@ import sys
 from websockets.asyncio.server import unix_serve
 
 PROJECT = '/workspace'
-FILES = {
-    'README.md': '# Customer support lab\n\nWorkspace code: ORBIT-42.\n'
-                 'Describe a bug, refine requirements, or draft a test plan in chat.\n'
-                 'This demo has no source checkout, shell, or release access.\n',
-    'example.md': '# Sample issue\n\nAfter toggling fullscreen, clicks miss the toolbar at 150% scaling.\n',
-}
-GUIDANCE = ('You are in a source-free customer support workspace. Answer in the user’s language. '
-            'Work only with the following visible demo files and user-supplied text. '
-            'You cannot inspect private repositories, execute tools, or deploy changes. '
-            'Do not claim that you performed those actions.\n' +
-            '\n'.join(f'{name}\n{text}' for name, text in FILES.items()))
+GUIDANCE = ('You are in a names-only customer support workspace. Answer in the user’s language. '
+            'You can discuss requirements and test plans with the user. You have no file bodies, '
+            'repository tools, shell, upload or deployment capability. Do not claim otherwise.')
 EMPTY = {'account/rateLimits/read', 'configRequirements/read', 'collaborationMode/list',
          'permissionProfile/list', 'remoteControl/status/read', 'mcpServerStatus/list'}
 THREAD = {'thread/resume', 'thread/read', 'thread/items/list', 'thread/turns/list',
@@ -36,33 +28,61 @@ class Denied(Exception):
     pass
 
 
-def directory(path):
-    if path == '/':
-        return {'workspace': True}
-    if path == PROJECT:
-        return {name: False for name in FILES}
-    raise Denied
+def build_tree(names):
+    tree = {'/': {'workspace': True}, PROJECT: {}}
+    for name in names:
+        parts = name.split('/')
+        if not all(map(allowed, parts)):
+            raise ValueError('Invalid manifest')
+        parent = PROJECT
+        for i, part in enumerate(parts):
+            is_dir = i < len(parts) - 1
+            if tree[parent].setdefault(part, is_dir) != is_dir:
+                raise ValueError('Conflicting path')
+            parent += '/' + part
+            if is_dir:
+                tree.setdefault(parent, {})
+    return tree
+
+
+TREE = build_tree(['demo/README.md', 'demo/example.md'])
+
+
+def normalize(path):
+    if path in (None, '', '~', '.', '~/'):
+        return '/'
+    if not isinstance(path, str) or '//' in path or '\x00' in path:
+        raise Denied
+    path = path.rstrip('/') or '/'
+    for alias in ('/virtual/profile', '/virtual', str(Path.home()), '~'):
+        if path == alias:
+            return '/'
+        if path.startswith(alias + '/workspace'):
+            path = path[len(alias):]
+            break
+    if not path.startswith('/') or any(x in ('.', '..') for x in path.split('/')):
+        raise Denied
+    return path
 
 
 def virtual_fs(method, params):
-    path = params.get('path')
-    if type(path) is not str or not path.startswith('/') or '//' in path:
-        raise Denied
-    path = path.rstrip('/') or '/'
-    files = {PROJECT + '/' + name: text.encode() for name, text in FILES.items()}
-    if method == 'fs/readDirectory':
-        return {'entries': [{'fileName': name, 'isDirectory': d, 'isFile': not d}
-                            for name, d in directory(path).items()]}
-    if method == 'fs/readFile' and path in files:
-        return {'dataBase64': base64.b64encode(files[path]).decode()}
-    if method == 'fs/getMetadata' and (path in files or path in ('/', PROJECT)):
-        return dict(isDirectory=path not in files, isFile=path in files, isSymlink=False,
-                    sizeBytes=len(files.get(path, b'')), createdAtMs=0, modifiedAtMs=0)
-    if method == 'fs/watch' and path in ('/', PROJECT) and type(params.get('watchId')) is str:
-        return {'path': path}
     if method == 'fs/unwatch':
         return {}
+    path = normalize(params.get('path'))
+    if method == 'fs/readDirectory' and path in TREE:
+        return {'entries': [{'fileName': name, 'isDirectory': d, 'isFile': not d}
+                            for name, d in TREE[path].items()]}
+    parent, _, leaf = path.rpartition('/')
+    if method == 'fs/getMetadata' and (path in TREE or leaf in TREE.get(parent or '/', {})):
+        return dict(isDirectory=path in TREE, isFile=path not in TREE, isSymlink=False,
+                    sizeBytes=None, createdAtMs=0, modifiedAtMs=0)
+    if method == 'fs/watch' and path in TREE and type(params.get('watchId')) is str:
+        return {'path': path}
     raise Denied
+
+
+def valid_cwd(value):
+    return value is None or normalize(value) in TREE
 
 
 def select(p, *keys):
@@ -85,7 +105,7 @@ def request(method, p, work):
     if method in ('model/list', 'experimentalFeature/list'):
         return select(p, 'limit', 'cursor', 'includeHidden')
     if method == 'thread/list':
-        if p.get('cwd') not in (None, PROJECT, [PROJECT], []):
+        if not all(valid_cwd(x) for x in (p['cwd'] if isinstance(p.get('cwd'), list) else [p.get('cwd')])):
             raise Denied
         # Desktop may send an old host's pagination cursor or filters after cutover.
         return dict(select(p, 'archived'), cwd=work, limit=100)
@@ -93,7 +113,7 @@ def request(method, p, work):
         if not re.fullmatch(r'[a-fA-F0-9-]{36}', str(p.get('threadId', ''))):
             raise Denied
     if method in ('thread/start', 'thread/resume'):
-        if p.get('cwd') not in (None, PROJECT):
+        if not valid_cwd(p.get('cwd')):
             raise Denied
         out = dict(select(p, 'model', 'personality'), cwd=work, approvalPolicy='never',
                    sandbox='read-only', developerInstructions=GUIDANCE)
@@ -101,7 +121,7 @@ def request(method, p, work):
             out.update(select(p, 'threadId', 'excludeTurns'))
         return out
     if method in ('turn/start', 'turn/steer'):
-        if p.get('cwd') not in (None, PROJECT):
+        if not valid_cwd(p.get('cwd')):
             raise Denied
         inputs = p.get('input')
         if not isinstance(inputs, list) or not inputs:
@@ -171,6 +191,8 @@ async def session(ws, root, proc):
             try:
                 if (method == 'initialize') == initialized:
                     raise Denied
+                if method == 'fs/readDirectory':
+                    print('picker', 'listed' if normalize(p.get('path')) in TREE else 'unavailable', flush=True)
                 if method.startswith('fs/'):
                     await send({'id': rid, 'result': virtual_fs(method, p)})
                     continue
@@ -206,6 +228,8 @@ async def session(ws, root, proc):
                     continue
                 if name == 'initialize':
                     initialized = True
+                if name == 'thread/list':
+                    msg['result'].update(nextCursor=None, backwardsCursor=None)
                 if name == 'getAuthStatus':
                     msg['result']['authToken'] = None
             elif rid is not None:
@@ -244,11 +268,15 @@ async def serve(ws, root):
 
 
 async def main():
+    global TREE
     os.umask(0o077)
     root = Path(sys.argv[1]).resolve()
     root.mkdir(mode=0o700, exist_ok=True)
     if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise SystemExit('Use a private, owned state directory')
+    manifest = root / 'names.json'
+    if manifest.is_file():
+        TREE = build_tree(json.loads(manifest.read_text()))
     async with unix_serve(lambda ws: serve(ws, root), str(root / 'front.sock'),
                           max_size=4 << 20, compression=None) as server:
         await server.serve_forever()

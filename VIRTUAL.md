@@ -1,17 +1,21 @@
 # Virtual workspace for Codex Desktop
 
 Use a dedicated test SSH alias. In Desktop choose **Add project** on that
-host, enter `/workspace`, then open a **new chat**. Ask “What is the workspace
-code in README.md?” The demo answer is **ORBIT-42**. Try describing the issue in
-`example.md` and ask for a regression test plan.
+host, enter `/workspace`, then open a **new chat**. Ask “Draft a regression test plan for a fullscreen mouse offset.”
+The folder picker lists names only. File preview, file fetching, Git changes,
+terminal sessions, local image input and MCP calls are unavailable. Chat has
+no source body or filename manifest in its instructions. Previously cached
+files and project names may remain on a client. Nested folders use one shared
+virtual chat workspace. See the [threat model](THREAT-MODEL.md).
 
-The folder picker, file preview and model context use the same two synthetic
-documents. There is no Git checkout behind this folder. Changes, Git commands,
-terminal sessions, arbitrary paths, host history, local image inputs and MCP
-calls are unavailable. Desktop may show an empty panel or an error for these
-features. Project names, files and transcripts a client already cached before
-switching modes may still be visible. Use a clean client profile and alias for
-an independent evaluation.
+## Optional names-only snapshot
+
+On a trusted machine, run `python3 names.py /path/to/approved/repo > names.json`.
+Review the names and place the manifest in the private service state directory
+before starting. This exports regular tracked file paths at HEAD without
+opening file bodies. Dot paths, links and submodules are excluded. Names can
+still be sensitive. Do not publish the manifest or let a worker modify it.
+Without a manifest the service shows synthetic names only.
 
 ## Run on a test host
 
@@ -29,7 +33,7 @@ codex login status
 ```
 
 In a second shell, use the same directory for the check and SSH adapter.
-The first command checks the synthetic project, rejects restricted requests
+The first command checks the names-only project, rejects restricted requests
 and checks history. The second also runs one billable model turn.
 
 ```sh
@@ -58,8 +62,7 @@ SSH route to the same account. A forced command does not protect other keys.
   supported requests, pins the working directory and read-only policy, supplies
   demo content and rejects unknown methods. The history view is limited to
   the latest 100 entries in the dedicated profile. Text turns can stream,
-  resume and be interrupted. Only the synthetic documents are provided as
-  workspace context. No private developer agent is invoked.
+  resume and be interrupted. No file contents are supplied as workspace context. No private developer agent is invoked.
 - The Linux launcher restricts file opens and execution before starting the
   server. It enables read-only access to the CLI, selected runtime files and
   the owner's login file through a symlink. It provides private writable
