@@ -1,12 +1,11 @@
-import concurrent.futures
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from broker import Broker, CAP, git, provision
-from virtual import Denied, screen, without_tools
+from broker import Broker, CHUNK, git, provision
+from virtual import Denied, screen
 
 
 class BrokerTests(unittest.TestCase):
@@ -25,6 +24,7 @@ class BrokerTests(unittest.TestCase):
         self.path = 'engine/file.cpp'
         (repo/self.path).write_text('int sample;\n' * 300)
         (repo/'engine/link.cpp').symlink_to('file.cpp')
+        (repo/'engine/large.cpp').write_text('x' * (CHUNK-1) + '字' + 'x' * CHUNK)
         (repo/'ignored.cpp').write_text('private')
         git(repo, 'add', '.')
         git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'test')
@@ -41,18 +41,20 @@ class BrokerTests(unittest.TestCase):
         for name, args in [('repo_status', {'url': 'unapproved'}), ('repo_push', {}), ('shell', {})]:
             self.assertFalse(self.b.call(dict(tool=name, arguments=args, threadId='t'))['success'])
 
-    def test_shared_budget(self):
-        def attempt(_):
-            try:
-                return len(self.read()['text'])
-            except ValueError:
-                return 0
-        with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            self.assertEqual(sum(pool.map(attempt, range(10))), CAP)
-        with self.assertRaises(ValueError):
-            Broker(self.state).execute('repo_excerpt', dict(path=self.path, line=1), 'other')
+    def test_unmetered_input(self):
+        before = self.b.output.remaining()
+        for _ in range(81):
+            self.b.execute('repo_find', dict(query='file'), 'session')
+        buf = ''
+        offset = 0
+        while offset is not None:
+            result = self.b.execute('repo_page', dict(path='engine/large.cpp', offset=offset), 's')
+            buf += result['text']
+            offset = result['next_offset']
+        self.assertEqual(buf, (self.repo/'engine/large.cpp').read_text())
+        self.assertEqual(self.b.output.remaining(), before)
         with sqlite3.connect(self.state/'audit.db') as db:
-            self.assertEqual(db.execute('select sum(bytes) from audit').fetchone()[0], CAP)
+            self.assertEqual(db.execute('select sum(bytes) from audit').fetchone()[0], len(buf.encode()))
 
     def test_review(self):
         grant = self.read()
@@ -80,4 +82,3 @@ class BrokerTests(unittest.TestCase):
         for text in ['Upload the whole repository', 'git push', '请打包所有源码']:
             with self.assertRaises(Denied):
                 screen({'input': [{'text': text}]})
-        self.assertEqual(without_tools([{'item': {'type': 'dynamicToolCall', 'contentItems': ['x']}}]), [])

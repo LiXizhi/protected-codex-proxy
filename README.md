@@ -1,6 +1,7 @@
 # protected-codex-proxy
 
-**[One-agent repository trial](BROKER.md)** adds bounded source excerpts,
+**[One-agent repository trial](BROKER.md)** adds private paginated reads,
+output checks,
 private edit proposals and a separate owner-reviewed Git publishing command.
 Read the disclosure limits before enabling it.
 

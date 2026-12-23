@@ -1,7 +1,8 @@
-"""Single-owner, source-free Desktop workspace. No client paths touch disk."""
+"""Single-owner virtual Desktop workspace with optional controlled Git tools."""
 import asyncio
 from names import allowed
 from broker import Broker, POLICY, TOOLS
+from disclosure import ClientView
 import json
 import os
 from pathlib import Path
@@ -157,22 +158,6 @@ def error(rid):
     return {'id': rid, 'error': {'code': -32003, 'message': 'Unavailable in virtual workspace'}}
 
 
-HIDDEN = ('dynamicToolCall', 'mcpToolCall', 'commandExecution', 'fileChange')
-
-
-def without_tools(value):
-    if isinstance(value, list):
-        return [without_tools(item) for item in value
-                if not (isinstance(item, dict) and item.get('type') in HIDDEN)
-                and not (isinstance(item, dict) and isinstance(item.get('item'), dict)
-                         and item['item'].get('type') in HIDDEN)]
-    if isinstance(value, dict):
-        if value.get('type') in HIDDEN:
-            return None
-        return {k: without_tools(v) for k, v in value.items()}
-    return value
-
-
 def screen(params):
     text = ' '.join(item['text'] for item in params.get('input', []))
     if re.search(r'(?i)\bgit\s+(push|remote|clone|bundle)\b|'
@@ -183,6 +168,7 @@ def screen(params):
 
 
 async def session(ws, root, proc, broker=None):
+    view = ClientView(broker.output) if broker else None
     pending = {}
     attestations = set()
     initialized = False
@@ -238,6 +224,9 @@ async def session(ws, root, proc, broker=None):
                         params['dynamicTools'] = TOOLS
                     if method in ('turn/start', 'turn/steer'):
                         screen(params)
+                        texts = [item['text'] for item in params['input']]
+                        await asyncio.to_thread(broker.output.prompt, texts)
+                        await asyncio.to_thread(broker.output.title, params['threadId'], texts[0])
             except Denied:
                 await send(error(rid))
                 continue
@@ -263,6 +252,8 @@ async def session(ws, root, proc, broker=None):
                     initialized = True
                 if name == 'thread/list':
                     msg['result'].update(nextCursor=None, backwardsCursor=None)
+                if view:
+                    msg = dict(id=rid, result=await asyncio.to_thread(view.result, name, msg['result']))
                 if name == 'getAuthStatus':
                     msg['result']['authToken'] = None
             elif rid is not None:
@@ -273,14 +264,20 @@ async def session(ws, root, proc, broker=None):
                 if method != 'attestation/generate':
                     await write(error(rid))
                     continue
+                if view:
+                    msg = dict(method=method, id=rid, params={})
                 attestations.add(rid)
             elif method not in EVENTS:
+                continue
+            elif view:
+                if method == 'item/agentMessage/delta':
+                    continue
+                for safe in await asyncio.to_thread(view.events, method, msg['params']):
+                    await send(project(safe, root))
                 continue
             elif method in ('item/started', 'item/completed'):
                 if msg['params']['item'].get('type') not in ITEMS:
                     continue
-            if broker is not None and method != 'attestation/generate':
-                msg = without_tools(msg)
             await send(project(msg, root))
 
     tasks = [asyncio.create_task(f()) for f in (receive, transmit)]

@@ -16,14 +16,14 @@ consider accidental release, compromised service accounts and curious insiders.
 This inventory covers channel families, not every possible encoding or future
 protocol extension.
 
-## Optional bounded access
+## Optional access with an output gate
 
-The [one-agent trial](BROKER.md) intentionally relaxes the no-source rule.
-It assumes every byte granted to the model may become visible to the user.
-Its persistent budget limits exposure through one configured broker. Its
-private proposals and owner-only publishing command do not provide build
-isolation or employee-ready access. The following baseline refers to virtual
-mode without that opt-in.
+The [one-agent trial](BROKER.md) allows unlimited private reads within a
+pinned source scope. Any approved file can reach the inference provider
+and private session logs. The output gate meters detected code, withholds
+some suspicious replies and hides raw tool traffic. It does not guarantee
+confidentiality of arbitrary free text. This is a single-owner experiment.
+The following baseline refers to virtual mode without that opt-in.
 
 ## Current experiment
 

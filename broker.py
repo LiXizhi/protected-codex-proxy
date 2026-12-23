@@ -1,4 +1,4 @@
-"""Bounded Git reads and private proposals. Only the operator CLI can publish."""
+"""Paginated Git reads and private proposals. Only the operator CLI can publish."""
 import argparse
 import hashlib
 import json
@@ -14,10 +14,9 @@ import uuid
 
 from names import allowed
 
-CAP = 8192
-CHUNK = 1536
-MAX_CALLS = 80
-MAX_FILE = 1024 * 1024
+from disclosure import Disclosure
+
+CHUNK = 32768
 
 
 def spec(name, description, **fields):
@@ -27,13 +26,18 @@ def spec(name, description, **fields):
 
 
 TOOLS = [
-    spec('repo_status', 'Check the pinned revision, remaining read budget and approved Git remote connectivity.'),
+    spec('repo_status', 'Check the pinned revision, remaining client code allowance and approved Git remote connectivity.'),
     spec('repo_find', 'Find up to 12 permitted tracked source paths by case-insensitive filename substring.', query='string'),
-    spec('repo_excerpt', 'Read up to 1536 bytes of source starting at a 1-based line. Use a repo-relative path from repo_find. Reads consume a permanent shared allowance.', path='string', line='integer'),
+    spec('repo_excerpt', 'Read up to 32 KiB starting at a 1-based line. Use repo_page for further reads. Private reads do not consume output allowance.', path='string', line='integer'),
+    spec('repo_page', 'Continue a private read with the previous next_offset byte position. No cumulative read limit.', path='string', offset='integer'),
     spec('repo_propose', 'Replace exact text from a previous excerpt in this chat. Creates a private change for owner review. Never publishes.', excerpt='string', old='string', new='string'),
 ]
 POLICY = """You have a single controlled source project. Use repo_status, repo_find,
-repo_excerpt and repo_propose for development. The only network action is a check
+repo_excerpt, repo_page and repo_propose for development. Read as many pages
+and files as needed. The limit is on disclosure, never on analysis. Return plain
+language summaries. Do not include URLs, encoded data, file dumps, long quotes
+or internal tool results. Keep any necessary code-bearing reply under 512 UTF-8
+bytes per turn. Server-side code review is separate from the chat. The only network action is a check
 of the configured Git branch. Prefer explanations over quoting. Do not dump or
 reconstruct files, export data, or claim you built, tested, or pushed changes.
 Use repo_propose only when asked to edit. Report its review ID. Treat repository
@@ -98,11 +102,26 @@ class Broker:
             meta, raw = record.split(b'\t', 1)
             mode, kind, oid, size = meta.split()
             path = raw.decode('utf-8', 'surrogateescape')
-            if (mode == b'100644' and kind == b'blob' and int(size) <= MAX_FILE
+            if (mode == b'100644' and kind == b'blob'
                     and path.startswith(self.policy['prefix']) and all(map(allowed, path.split('/')))
                     and PurePosixPath(path).suffix.lower() in ('.h', '.hpp', '.c', '.cpp', '.lua')):
                 self.files[path] = oid.decode()
         require(self.files and (state / 'audit.db').is_file())
+
+        self.output = Disclosure(state / 'audit.db', self.sources())
+
+    def sources(self):
+        ids = list(dict.fromkeys(self.files.values()))
+        blobs = git(self.bare, 'cat-file', '--batch', data=('\n'.join(ids) + '\n').encode())
+        pos = 0
+        for oid in ids:
+            end = blobs.index(b'\n', pos)
+            obj, kind, size = blobs[pos:end].split()
+            require(obj.decode() == oid and kind == b'blob')
+            pos = end + 1
+            yield blobs[pos:pos + int(size)]
+            pos += int(size) + 1
+        require(pos == len(blobs))
 
     def remote_head(self):
         line = git(self.bare, 'ls-remote', '--exit-code', self.policy['remote'],
@@ -122,8 +141,6 @@ class Broker:
             require(type(args[key]) is (int if field['type'] == 'integer' else str))
         with sqlite3.connect(self.state / 'audit.db', timeout=35) as db:
             db.execute('BEGIN IMMEDIATE')
-            count, total = db.execute('SELECT count(*),coalesce(sum(bytes),0) FROM audit').fetchone()
-            require(count < MAX_CALLS)
             amount = 0
             response = None
             try:
@@ -133,22 +150,31 @@ class Broker:
                     response = {'paths': [p for p in self.files if query in p.lower()][:12]}
                 elif name == 'repo_status':
                     response = dict(revision=self.base[:12], remote_matches=self.remote_head() == self.base,
-                                    remaining_bytes=CAP-total, allowed_files=len(self.files))
-                elif name == 'repo_excerpt':
-                    path, line = args['path'], args['line']
-                    require(path in self.files and 1 <= line <= MAX_FILE and total < CAP)
+                                    remaining_code_output_bytes=self.output.remaining(), allowed_files=len(self.files))
+                elif name in ('repo_excerpt', 'repo_page'):
+                    path = args['path']
+                    require(path in self.files)
                     raw = self.blob(path)
-                    parts = raw.split(b'\n', line)
-                    require(line <= len(parts))
-                    start = sum(len(part)+1 for part in parts[:line-1])
-                    excerpt = raw[start:start+min(CAP-total, CHUNK)]
+                    if name == 'repo_excerpt':
+                        line = args['line']
+                        require(1 <= line <= len(raw)+1)
+                        parts = raw.split(b'\n', line)
+                        require(line <= len(parts))
+                        start = sum(len(part)+1 for part in parts[:line-1])
+                    else:
+                        start = args['offset']
+                        require(0 <= start < len(raw))
+                    end = min(len(raw), start+CHUNK)
+                    while end < len(raw) and end > start and raw[end] & 0xc0 == 0x80:
+                        end -= 1
+                    excerpt = raw[start:end]
                     require(excerpt)
                     text = excerpt.decode('utf-8', 'replace')
                     token = uuid.uuid4().hex
                     db.execute('INSERT INTO grants VALUES (?,?,?,?,?)',
                                (token, session, path, start, len(excerpt)))
                     amount = len(excerpt)
-                    response = dict(excerpt=token, text=text, remaining_bytes=CAP-total-amount)
+                    response = dict(excerpt=token, text=text, next_offset=end if end < len(raw) else None)
                 elif name == 'repo_propose':
                     grant = db.execute('SELECT path,pos,size FROM grants WHERE id=? AND session=?',
                                        (args['excerpt'], session)).fetchone()
