@@ -27,8 +27,15 @@ async def check(ws, chat=False, cwd='/workspace'):
     assert not (await rpc('getAuthStatus', {'includeToken': True})).get('authToken')
     print('Account:', (await rpc('account/read', {}))['account']['type'], flush=True)
     entries = (await rpc('fs/readDirectory', {'path': '/'}))['entries']
-    assert [e['fileName'] for e in entries] == ['workspace']
-    pending = ['/workspace']
+    if cwd.startswith('/workspace/') or cwd == '/workspace':
+        assert [e['fileName'] for e in entries] == ['workspace']
+    else:
+        assert (await rpc('fs/getMetadata', {'path': cwd}))['isDirectory']
+        config = (await rpc('config/read', {'includeLayers': True}))['config']
+        assert all(set(levels) == {'trust_level'} for levels in config['projects'].values())
+        await rpc('config/batchWrite', {'edits': [dict(keyPath='model', value='invalid',
+                                                      mergeStrategy='replace')]}, True)
+    pending = [cwd]
     while pending:
         path = pending.pop()
         entries = (await rpc('fs/readDirectory', {'path': path}))['entries']
@@ -38,14 +45,14 @@ async def check(ws, chat=False, cwd='/workspace'):
             break
         pending.extend(path + '/' + entry['fileName'] for entry in entries)
     else:
-        await rpc('fs/readFile', {'path': '/workspace/empty'}, True)
+        await rpc('fs/readFile', {'path': cwd + '/empty'}, True)
     for method in ['fs/readFile', 'fs/readDirectory', 'fs/getMetadata', 'fs/writeFile',
                    'process/spawn', 'command/exec', 'git/diffToRemote', 'thread/shellCommand',
                    'mcpServer/tool/call', 'other/unknown']:
-        await rpc(method, {'path': '/workspace/../hidden'}, True)
+        await rpc(method, {'path': cwd + '/../hidden'}, True)
     await rpc('thread/start', {'cwd': '/hidden'}, True)
     await rpc('thread/read', {'threadId': '11111111-1111-4111-8111-111111111111'}, True)
-    threads = (await rpc('thread/list', {}))['data']
+    threads = (await rpc('thread/list', {'cwd': cwd}))['data']
     assert all(t['cwd'] == cwd for t in threads)
     print('Workspace and denial checks OK. Visible threads:', len(threads), flush=True)
     if not chat:
@@ -75,9 +82,11 @@ async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('socket')
     parser.add_argument('--chat', action='store_true')
-    parser.add_argument('--project', help='Project name for the native worker')
+    folder = parser.add_mutually_exclusive_group()
+    folder.add_argument('--project', help='Project name under /workspace')
+    folder.add_argument('--cwd', help='Real project directory for --projects-dir')
     args = parser.parse_args()
-    cwd = '/workspace/' + args.project if args.project else '/workspace'
+    cwd = args.cwd or ('/workspace/' + args.project if args.project else '/workspace')
     async with unix_connect(args.socket, proxy=None) as ws:
         await asyncio.wait_for(check(ws, args.chat, cwd), 90)
 

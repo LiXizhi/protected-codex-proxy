@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import subprocess
+import threading
 
 from websockets.asyncio.server import unix_serve
 from websockets.exceptions import ConnectionClosed
@@ -15,6 +16,7 @@ from websockets.exceptions import ConnectionClosed
 import virtual
 from disclosure import ClientView, Disclosure, HELD, keep
 from gate import Gate
+from folders import Folders, discover
 from names import allowed
 
 
@@ -55,7 +57,8 @@ def native_request(method, p, work):
     """Keep the Desktop model, effort and normal user-selected permission settings.
     Do not inject sandbox, instructions, tools, config overrides or new prompts.
     """
-    base = virtual.request(method, p, str(work))
+    # Folders validates real cwd values before this protocol allowlist runs.
+    base = virtual.request(method, {k:v for k,v in p.items() if k != 'cwd'}, str(work))
     if method in ('thread/start', 'thread/resume', 'turn/start'):
         result = keep(p, 'threadId', 'model', 'personality', 'serviceTier',
                       'approvalPolicy', 'approvalsReviewer', 'permissions')
@@ -83,35 +86,61 @@ def native_request(method, p, work):
 
 
 class Native:
-    def __init__(self, root, checkout, model):
+    def __init__(self, root, checkout, model, parent=None, extra=()):
         self.root = root
         self.checkout = checkout
-        self.visible = virtual.PROJECT + '/' + checkout.name
-        entries = list(tracked(checkout))
-        if not entries:
-            raise ValueError('Expected a tracked Git project')
-        virtual.TREE = virtual.build_tree(
-            [checkout.name + '/' + path + ('/' if mode == b'160000' else '')
-             for path, mode in entries])
         self.db = root / 'desktop.db'
+        roots = discover(parent, extra) if parent else [checkout]
+        if checkout not in roots or any(r == root or r in root.parents or root in r.parents for r in roots):
+            raise ValueError('Use an independent state directory and a listed default project')
+        self.entries = {repo: list(tracked(repo)) for repo in roots}
+        self.folders = Folders(checkout, self.entries, self.db, parent)
+        self.visible = self.folders.display(checkout)
+        self.views = {}
+        self.locks = {repo: threading.Lock() for repo in roots}
         with closing(sqlite3.connect(self.db)) as db:
             db.execute('CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, project TEXT)')
-        self.view = ClientView(Disclosure(self.db, source_text(checkout, entries)))
+        # History replays use the same release ledger for every project.
+        self.history = ClientView(Disclosure(self.db, []))
         self.gate = Gate(root, model)
 
-    def register(self, thread):
-        if thread.get('cwd') != str(self.checkout):
+    @property
+    def view(self):
+        return self.view_for(self.checkout)
+
+    def view_for(self, cwd):
+        repo = self.folders.repo(cwd)
+        with self.locks[repo]:
+            if repo not in self.views:
+                sources = source_text(repo, self.entries[repo])
+                self.views[repo] = ClientView(Disclosure(self.db, sources))
+            return self.views[repo]
+
+    def register(self, thread, requested=None):
+        cwd = Path(thread['cwd'])
+        if requested is not None and cwd != Path(requested):
             raise virtual.Denied
+        self.folders.directory(self.folders.display(cwd))
         with closing(sqlite3.connect(self.db)) as db, db:
-            db.execute('INSERT OR IGNORE INTO sessions VALUES (?,?)',
-                       (thread['id'], str(self.checkout)))
+            db.execute('INSERT OR IGNORE INTO sessions VALUES (?,?)', (thread['id'], str(cwd)))
+            if db.execute('SELECT project FROM sessions WHERE id=?', (thread['id'],)).fetchone()[0] != str(cwd):
+                raise virtual.Denied
+
+    def bound(self, tid):
+        if not isinstance(tid, str):
+            raise virtual.Denied
+        with closing(sqlite3.connect(self.db)) as db:
+            row = db.execute('SELECT project FROM sessions WHERE id=?', (tid,)).fetchone()
+        if not row:
+            raise virtual.Denied
+        return self.folders.directory(self.folders.display(Path(row[0])))
 
     def known(self, tid):
-        if not isinstance(tid, str):
+        try:
+            self.bound(tid)
+            return True
+        except (virtual.Denied, ValueError):
             return False
-        with closing(sqlite3.connect(self.db)) as db:
-            return db.execute('SELECT 1 FROM sessions WHERE id=? AND project=?',
-                              (tid, str(self.checkout))).fetchone() is not None
 
     def project(self, data):
         if isinstance(data, dict):
@@ -119,40 +148,74 @@ class Native:
                     if k not in ('authToken', 'accessToken', 'refreshToken')}
         if isinstance(data, list):
             return [self.project(x) for x in data]
-        if isinstance(data, str):
+        if isinstance(data, str) and not self.folders.parent:
             return data.replace(str(self.checkout), self.visible).replace(str(Path.home()), '/virtual')
         return data
 
     async def prepare(self, method, params):
-        if method in virtual.THREAD and not self.known(params.get('threadId')):
-            raise virtual.Denied
-        out = native_request(method, params, self.checkout)
+        path = params.get('cwd')
+        cwd = self.checkout
+        if method == 'thread/list':
+            values = path if isinstance(path, list) else [path]
+            filters = [str(self.folders.directory(x)) for x in values
+                       if x is not None and self.folders.normalize(x) not in ('/',self.folders.base)]
+            query = native_request(method, params, cwd)
+            if filters:
+                query['cwd'] = filters
+            else:
+                with closing(sqlite3.connect(self.db)) as db:
+                    registered = db.execute('SELECT DISTINCT project FROM sessions').fetchall()
+                query['cwd'] = sorted({str(r) for r in self.entries} |
+                                      {row[0] for row in registered if any(
+                                          Path(row[0]).is_relative_to(r) for r in self.entries)})
+            return query
+        if method in virtual.THREAD:
+            cwd = self.bound(params.get('threadId'))
+        if method == 'config/read' and path in (None, '/', str(Path.home())):
+            path = None
+        if method in ('thread/start','thread/resume','turn/start','turn/steer','config/read'):
+            if path is not None and self.folders.normalize(path) not in ('/',self.folders.base):
+                chosen = self.folders.directory(path)
+                if method in virtual.THREAD and chosen != cwd:
+                    raise virtual.Denied
+                cwd = chosen
+        out = native_request(method, params, cwd)
         if method in ('turn/start', 'turn/steer'):
             parts = [x['text'] for x in out['input']]
             decision = await self.gate.check(out['threadId'], parts)
             if decision != 'allow':
                 raise Blocked(decision)
-            self.view.output.prompt(parts)
-            self.view.output.title(out['threadId'], parts[0])
+            self.history.output.prompt(parts)
+            self.history.output.title(out['threadId'], parts[0])
         return out
 
-    def response(self, method, result):
+    def response(self, method, result, requested=None):
         if method == 'thread/start':
-            self.register(result['thread'])
+            self.register(result['thread'], requested)
         if method == 'thread/list':
             result = dict(data=[x for x in result['data'] if self.known(x['id'])],
                           nextCursor=None, backwardsCursor=None)
-        if method in ('thread/read', 'thread/resume') and not self.known(result['thread']['id']):
-            raise virtual.Denied
+        if method in ('thread/read', 'thread/resume'):
+            thread = result['thread']
+            if str(self.bound(thread['id'])) != thread.get('cwd'):
+                raise virtual.Denied
         if method == 'config/read':
             # Never return the owner's raw configuration, plugin settings or tokens.
+            projects = self.folders.config_projects(result['config'].get('projects'))
             result = dict(result, config=keep(result['config'], 'model', 'model_provider',
                 'model_reasoning_effort', 'service_tier', 'approval_policy', 'sandbox_mode',
                 'personality'), layers=None, origins={})
+            result['config']['projects'] = projects
             result = keep(result, 'config', 'layers', 'origins')
         if method == 'getAuthStatus':
             result = dict(result, authToken=None)
-        return self.view.result(method, result)
+        return self.history.result(method, result)
+
+    def events(self, method, params):
+        view = self.history
+        if method == 'item/completed' and params.get('item', {}).get('type') == 'agentMessage':
+            view = self.view_for(self.bound(params.get('threadId')))
+        return view.events(method, params)
 
     def approval(self, method, p):
         if method == 'attestation/generate':
@@ -162,12 +225,13 @@ class Native:
         safe = keep(p, 'threadId', 'turnId', 'itemId', 'startedAtMs', 'approvalId')
         if method == 'item/commandExecution/requestApproval':
             # Never auto-approve. Never ask for blind approval of a redacted command.
+            cwd = self.bound(p.get('threadId'))
             cmd = p.get('command')
             if (not cmd or len(cmd.encode()) > 512 or p.get('additionalPermissions')
                     or p.get('networkApprovalContext') or self.project(cmd) != cmd
-                    or self.view.output.release(p['turnId'], cmd) == HELD):
+                    or self.view_for(cwd).output.release(p['turnId'], cmd) == HELD):
                 raise virtual.Denied
-            return dict(safe, command=cmd, cwd=self.visible, commandActions=[],
+            return dict(safe, command=cmd, cwd=self.folders.display(cwd), commandActions=[],
                         availableDecisions=['accept', 'decline', 'cancel'])
         raise virtual.Denied
 
@@ -222,7 +286,10 @@ async def relay(ws, proc, app):
                         or (method == 'initialize') == initialized):
                     raise virtual.Denied
                 if method.startswith('fs/'):
-                    await send(dict(id=rid, result=virtual.virtual_fs(method, p)))
+                    await send(dict(id=rid, result=app.folders.filesystem(method, p)))
+                    continue
+                if method == 'config/batchWrite':
+                    await send(dict(id=rid, result=app.folders.confirm(p)))
                     continue
                 if method in ('threadSection/list', 'thread/attachment/list', 'skills/list'):
                     await send(dict(id=rid, result=dict(data=[], nextCursor=None)))
@@ -234,7 +301,7 @@ async def relay(ws, proc, app):
             except (virtual.Denied, KeyError, TypeError, ValueError):
                 await send(failure(rid, 'private'))
                 continue
-            pending[rid] = method
+            pending[rid] = method, params.get('cwd')
             await write(dict(method=method, params=params, id=rid))
 
     async def transmit():
@@ -243,14 +310,14 @@ async def relay(ws, proc, app):
             msg = json.loads(line)
             method, rid = msg.get('method'), msg.get('id')
             if method is None:
-                name = pending.pop(rid, None)
+                name, cwd = pending.pop(rid, (None, None))
                 if not name:
                     continue
                 try:
                     if 'error' in msg:
                         print('worker RPC error', name, msg['error'].get('code'), flush=True)
                         raise virtual.Denied
-                    safe = app.response(name, msg['result'])
+                    safe = app.response(name, msg['result'], cwd)
                     if name == 'initialize':
                         initialized = True
                     await send(dict(id=rid, result=safe))
@@ -270,7 +337,7 @@ async def relay(ws, proc, app):
                 tid = params.get('threadId') or (params.get('thread') or {}).get('id')
                 if tid and not app.known(tid):
                     continue
-                for safe in await asyncio.to_thread(app.view.events, method, params):
+                for safe in await asyncio.to_thread(app.events, method, params):
                     await send(safe)
 
     tasks = [asyncio.create_task(f()) for f in (receive, transmit)]
@@ -307,6 +374,9 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--project', required=True, type=Path)
+    parser.add_argument('--projects-dir', type=Path, help='List immediate Git projects at real paths')
+    parser.add_argument('--also-project', action='append', type=Path, default=[],
+                        help='Additional nested Git root relative to --projects-dir')
     parser.add_argument('--guard-model', required=True)
     opts = parser.parse_args()
     root, checkout = opts.root.resolve(), opts.project.resolve(strict=True)
@@ -315,13 +385,22 @@ async def main():
             or checkout == root or checkout in root.parents or root in checkout.parents
             or not allowed(checkout.name) or not (checkout/'.git').exists()):
         raise SystemExit('Use a separate private state directory and a real Git project root')
-    app = Native(root, checkout, opts.guard_model)
+    parent = opts.projects_dir.resolve(strict=True) if opts.projects_dir else None
+    if opts.also_project and not parent:
+        parser.error('--also-project requires --projects-dir')
+    app = Native(root, checkout, opts.guard_model, parent, opts.also_project)
     async with unix_serve(lambda ws: serve(ws, app), str(root / 'front.sock'),
                           max_size=4 << 20, compression=None) as server:
         for name in ('desktop.db', 'requests.db', 'front.sock'):
             (root / name).chmod(0o600)
         print('native gateway ready', flush=True)
-        await server.serve_forever()
+        # Warm the default match index off the handshake path. A first reply
+        # waits for the same lock so an unindexed message is never released.
+        warm = asyncio.create_task(asyncio.to_thread(app.view_for, checkout))
+        try:
+            await server.serve_forever()
+        finally:
+            await warm
 
 
 if __name__ == '__main__':

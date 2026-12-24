@@ -25,7 +25,7 @@ Desktop ←── 过滤后的答复、历史与可展示的审批请求 ←─�
 | 环节 | 代理做什么 |
 |---|---|
 | 用户输入 | [`gate.py`](gate.py) 检查首条消息、后续提问和进行中的追加指令。分类器只接收本次文字和同一对话最近六次判断标签。拒绝、需复核、超时、无效输出都不转发。 |
-| 目录与文件 | `/workspace` 只是 Desktop 看到的目录视图。文件预览和 Changes 可独立请求正文或差异，因此需要单独拦截。工作端直接操作真实文件，包括未提交改动。 |
+| 目录与文件 | 多项目模式直接列出真实项目路径和 Git 跟踪的名称。Desktop 不能通过预览、Changes 或终端获取正文。每个对话绑定所选目录，工作端直接操作真实文件和未提交的改动。 |
 | 开发与审批 | 编译、测试、联网和 Git 操作遵循 Codex 本身的权限。代理不自动批准命令。无法安全展示的审批以及尚未支持的交互会被拒绝。 |
 | 聊天输出 | [`disclosure.py`](disclosure.py) 收到整条消息后再放行，隐藏原始工具结果、补丁和思考记录。识别为含代码的消息按整条 UTF-8 大小累计，每轮 512 字节，同一状态库累计 8,192 字节。普通说明不占这项额度。 |
 | 模型与用量 | 读取量、上下文和推理强度由工作端及其账号决定。预审会额外消耗服务器账号的模型额度并增加等待时间。 |
@@ -102,7 +102,7 @@ Desktop ←── 过滤后的答复、历史与可展示的审批请求 ←─�
 
 ## 部署与使用
 
-**已有服务的用户**　在 Codex Desktop 的 **Settings → Connections → SSH** 连接专用别名，选择 `/workspace` 下的项目并新建聊天。首次验证可让 Codex 报告当前 Git 短版本号、编译一个小目标并运行单元测试。测试推送时先用 `git push --dry-run`。
+**已有服务的用户**　在 Codex Desktop 的 **Settings → Connections → SSH** 连接专用别名。在 **Create project → Source folders** 选择真实项目目录，确认文件夹并保存，然后新建聊天。首次验证可让 Codex 报告当前 Git 短版本号、编译一个小目标并运行单元测试。测试推送时先用 `git push --dry-run`。
 
 <details>
 <summary><strong>原生模式 · 接入现有工作目录</strong></summary>
@@ -119,18 +119,22 @@ python3 -m venv .venv
 codex login status
 state="$HOME/.protected-desktop"
 install -d -m 700 "$state"
-.venv/bin/python native.py "$state" --project "$HOME/src/example" --guard-model gpt-6-luna
+.venv/bin/python native.py "$state" --project "$HOME/src/example" --projects-dir "$HOME/src" --guard-model gpt-6-luna
 ```
+
+**项目范围**　`--projects-dir` 指定项目父目录。代理列出它下面非隐藏、非链接的 Git 工作目录。额外的嵌套仓库可以用 `--also-project group/client` 逐个加入。`--project` 指定默认仓库，必须在列表中。省略 `--projects-dir` 时沿用单仓库 `/workspace` 路径。多项目模式也接受旧书签。不要将敏感仓库放在可列出的目录中。
+
+**保存项目**　Desktop 确认文件夹时，代理只返回已列出项目的信任状态，并把用户的选择记录在本实例私有数据库中。只接受已列出目录的 `projects."<path>".trust_level` 确认，其他配置写入均拒绝。代理不会修改服务器的 `~/.codex/config.toml` 或覆盖工作端明确的不信任设置。项目名称和侧栏由 Desktop 管理。
 
 [`isolated.py`](isolated.py) 在原生模式中只启动临时分类器。它使用 [Codex 非交互执行](https://developers.openai.com/codex/noninteractive/)的 `--ephemeral` 和 `--output-schema`，不加载项目、插件或用户配置。分类器超时为 40 秒，预审日志只保存会话编号、时间、判断类别和耗时。工作端的正常会话记录仍可能含完整源码。
 
-代理启动时用 `git ls-files` 建立 Desktop 的名称清单，并将跟踪文本归一化后载入内存用于输出匹配。大仓库首次启动需要时间和内存。文件改动立即对工作端可见，名称清单和匹配样本要重启代理才会更新。新增文件和改写的内容可能漏检。
+代理启动时用 `git ls-files` 建立名称清单，后台准备默认仓库的源码匹配数据，其他仓库首次使用时加载。大仓库的首条答复可能需要等待。每个仓库单独匹配，所有仓库共用累计输出额度。新增文件、改写内容以及来自其他目录的代码可能漏检。工作端立即看到文件变化，更新项目清单和匹配样本需要重启代理。
 
-在另一个终端验证。`--project` 填项目目录名。加上 `--chat` 会使用模型额度。
+在另一个终端验证。多项目模式用 `--cwd` 指定真实路径，单仓库模式用 `--project` 指定项目目录名。加上 `--chat` 会使用模型额度。
 
 ```sh
 cd /opt/protected-codex-proxy
-.venv/bin/python check_virtual.py "$HOME/.protected-desktop/front.sock" --project example
+.venv/bin/python check_virtual.py "$HOME/.protected-desktop/front.sock" --cwd "$HOME/src/example"
 ```
 
 仅为机主的专用公钥配置 SSH 固定命令。替换路径及公钥，先核实服务器主机密钥。`--virtual` 参数只指定代理套接字所在的目录。不要把普通 SSH 登录密钥移到这里。
