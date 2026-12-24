@@ -18,6 +18,7 @@ from disclosure import ClientView, Disclosure, HELD, keep
 from gate import Gate
 from folders import Folders, discover
 from names import allowed
+from submissions import QUEUE, SETTINGS, WRITES, Receipts
 
 
 def tracked(checkout):
@@ -53,11 +54,29 @@ def worker_command():
     return ['codex', 'app-server', '--stdio']
 
 
+def set_collaboration(out, p):
+    mode = p.get('collaborationMode')
+    if isinstance(mode, dict) and isinstance(mode.get('settings'), dict):
+        out['collaborationMode'] = dict(mode=mode['mode'],
+            settings=keep(mode['settings'], 'model', 'reasoning_effort'))
+
+
 def native_request(method, p, work):
     """Keep the Desktop model, effort and normal user-selected permission settings.
     Do not inject sandbox, instructions, tools, config overrides or new prompts.
     """
     # Folders validates real cwd values before this protocol allowlist runs.
+    if method == 'turn/settings/update':
+        return keep(p, 'threadId', 'turnId', 'model', 'effort', 'serviceTier',
+                    'summary', 'approvalsReviewer')
+    if method == 'thread/settings/update':
+        out = keep(p, 'threadId', 'model', 'effort', 'personality', 'serviceTier',
+                   'summary', 'multiAgentMode', 'approvalPolicy', 'approvalsReviewer',
+                   'permissions', 'sandboxPolicy')
+        if p.get('cwd') is not None:
+            out['cwd'] = str(work)
+        set_collaboration(out, p)
+        return out
     base = virtual.request(method, {k:v for k,v in p.items() if k != 'cwd'}, str(work))
     if method in ('thread/start', 'thread/resume', 'turn/start'):
         result = keep(p, 'threadId', 'model', 'personality', 'serviceTier',
@@ -74,10 +93,7 @@ def native_request(method, p, work):
             result.update(keep(p, 'effort', 'summary', 'serviceTierForTurn', 'multiAgentMode',
                                'sandboxPolicy', 'clientUserMessageId'))
             result['input'] = base['input']
-            mode = p.get('collaborationMode')
-            if isinstance(mode, dict) and isinstance(mode.get('settings'), dict):
-                result['collaborationMode'] = dict(mode=mode['mode'],
-                    settings=keep(mode['settings'], 'model', 'reasoning_effort'))
+            set_collaboration(result, p)
         return result
     if method == 'initialize':
         return dict(clientInfo=keep(p.get('clientInfo', {}), 'name', 'title', 'version'),
@@ -103,6 +119,7 @@ class Native:
         # History replays use the same release ledger for every project.
         self.history = ClientView(Disclosure(self.db, []))
         self.gate = Gate(root, model)
+        self.queue = Receipts(self.db)
 
     @property
     def view(self):
@@ -169,18 +186,19 @@ class Native:
                                       {row[0] for row in registered if any(
                                           Path(row[0]).is_relative_to(r) for r in self.entries)})
             return query
-        if method in virtual.THREAD:
+        if method in virtual.THREAD or method in SETTINGS or method in QUEUE:
             cwd = self.bound(params.get('threadId'))
         if method == 'config/read' and path in (None, '/', str(Path.home())):
             path = None
-        if method in ('thread/start','thread/resume','turn/start','turn/steer','config/read'):
+        if method in ('thread/start','thread/resume','turn/start','turn/steer','config/read','thread/settings/update'):
             if path is not None and self.folders.normalize(path) not in ('/',self.folders.base):
                 chosen = self.folders.directory(path)
-                if method in virtual.THREAD and chosen != cwd:
+                if (method in virtual.THREAD or method in SETTINGS) and chosen != cwd:
                     raise virtual.Denied
                 cwd = chosen
-        out = native_request(method, params, cwd)
-        if method in ('turn/start', 'turn/steer'):
+        out = (self.queue.prepare(method, params) if method in QUEUE
+               else native_request(method, params, cwd))
+        if method in ('turn/start', 'turn/steer') or method in WRITES:
             parts = [x['text'] for x in out['input']]
             decision = await self.gate.check(out['threadId'], parts)
             if decision != 'allow':
@@ -190,6 +208,12 @@ class Native:
         return out
 
     def response(self, method, result, requested=None):
+        if method in QUEUE:
+            return self.queue.response(method, result, requested, self.history)
+        if method == 'turn/settings/update':
+            return keep(result, 'status')
+        if method == 'thread/settings/update':
+            return {}
         if method == 'thread/start':
             self.register(result['thread'], requested)
         if method == 'thread/list':
@@ -212,6 +236,10 @@ class Native:
         return self.history.result(method, result)
 
     def events(self, method, params):
+        if method == 'thread/queue/changed':
+            if not self.known(params.get('threadId')):
+                return []
+            return [dict(method=method, params=keep(params, 'threadId'))]
         view = self.history
         if method == 'item/completed' and params.get('item', {}).get('type') == 'agentMessage':
             view = self.view_for(self.bound(params.get('threadId')))
@@ -245,6 +273,9 @@ def failure(rid, reason):
         'deny': 'Request blocked by source protection. No message was sent to the worker.',
         'review': 'Request needs review. Clarify the scope and destination before retrying.',
         'unavailable': 'Request screening unavailable. Please retry. Nothing was forwarded.',
+        # Desktop treats permission errors on optional writable roots as
+        # recoverable, but a generic JSON-RPC error aborts the entire send.
+        'filesystem': 'EACCES: file operation denied by the protected connection',
         'private': 'This operation is unavailable through the protected connection.'}
     return dict(id=rid, error=dict(code=-32003, message=messages.get(reason, messages['private'])))
 
@@ -266,6 +297,8 @@ async def relay(ws, proc, app):
             if not isinstance(msg, dict):
                 raise virtual.Denied
             rid, method, p = msg.get('id'), msg.get('method'), msg.get('params', {})
+            if p is None and isinstance(method, str) and method in virtual.EMPTY:
+                p = {}
             if type(rid) not in (str, int):
                 if method == 'initialized' and initialized:
                     await write(dict(method=method))
@@ -286,7 +319,14 @@ async def relay(ws, proc, app):
                         or (method == 'initialize') == initialized):
                     raise virtual.Denied
                 if method.startswith('fs/'):
-                    await send(dict(id=rid, result=app.folders.filesystem(method, p)))
+                    try:
+                        listing = app.folders.filesystem(method, p)
+                    except virtual.Denied:
+                        if method == 'fs/createDirectory':
+                            print('optional directory access denied', flush=True)
+                        await send(failure(rid, 'filesystem'))
+                    else:
+                        await send(dict(id=rid, result=listing))
                     continue
                 if method == 'config/batchWrite':
                     await send(dict(id=rid, result=app.folders.confirm(p)))
@@ -299,9 +339,11 @@ async def relay(ws, proc, app):
                 await send(failure(rid, str(exc)))
                 continue
             except (virtual.Denied, KeyError, TypeError, ValueError):
+                if isinstance(method, str) and method in virtual.THREAD | QUEUE | SETTINGS:
+                    print('rejected Desktop request', method, flush=True)
                 await send(failure(rid, 'private'))
                 continue
-            pending[rid] = method, params.get('cwd')
+            pending[rid] = method, params if method in QUEUE else params.get('cwd')
             await write(dict(method=method, params=params, id=rid))
 
     async def transmit():
@@ -310,14 +352,17 @@ async def relay(ws, proc, app):
             msg = json.loads(line)
             method, rid = msg.get('method'), msg.get('id')
             if method is None:
-                name, cwd = pending.pop(rid, (None, None))
+                name, context = pending.pop(rid, (None, None))
                 if not name:
                     continue
                 try:
                     if 'error' in msg:
+                        if name == 'thread/queue/list' and 'no rollout found' in msg['error'].get('message', ''):
+                            await send(dict(id=rid, result=dict(data=[], nextCursor=None)))
+                            continue
                         print('worker RPC error', name, msg['error'].get('code'), flush=True)
                         raise virtual.Denied
-                    safe = app.response(name, msg['result'], cwd)
+                    safe = app.response(name, msg['result'], context)
                     if name == 'initialize':
                         initialized = True
                     await send(dict(id=rid, result=safe))
@@ -332,7 +377,7 @@ async def relay(ws, proc, app):
                     continue
                 challenges[rid] = method
                 await send(dict(method=method, id=rid, params=params))
-            elif method in virtual.EVENTS and method != 'item/agentMessage/delta':
+            elif method == 'thread/queue/changed' or (method in virtual.EVENTS and method != 'item/agentMessage/delta'):
                 params = msg.get('params', {})
                 tid = params.get('threadId') or (params.get('thread') or {}).get('id')
                 if tid and not app.known(tid):
