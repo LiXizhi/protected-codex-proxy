@@ -14,8 +14,10 @@ DANGER = re.compile(
     r'[A-Za-z0-9+/=_-]{64,}|(?:\b[0-9a-f]{2,3}[ ,:;]+){12,}|'
     r'(?:%[a-f0-9]{2}){6,}|(?:\\[xu][a-f0-9]{2,4}){4,}|[\x00-\x08\x0b-\x1f]',
     re.IGNORECASE)
+# A diff marker is immediately followed by the original line, which may
+# have no indentation. Count compact changes such as '+limit=3' too.
 CODE = re.compile(
-    r'[`{}]|~~~|^\s*(?:#\s*(?:include|define|ifdef|pragma)|//|/\*|-- |@@|[+-] )|'
+    r'[`{}]|~~~|^[ \t]*(?:#\s*(?:include|define|ifdef|pragma)|//|/\*|@@|[+-](?=[^\r\n]))|'
     r';\s*$|::|->|\b\w+\s*\([^()\n]*\)\s*[;{]|\b(?:class|struct|enum|void|int|float|bool|local|function|return)\s+\w+',
     re.MULTILINE)
 
